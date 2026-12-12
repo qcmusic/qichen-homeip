@@ -190,7 +190,7 @@ issue_acme() { # $1=标识(域名或IP) $2=档位 domain|ip
   fi
   acme --issue --server letsencrypt -d "$ident" "${challenge[@]}" "${extra[@]}" --keylength ec-384 || return 1
   acme --install-cert -d "$ident" --ecc --fullchain-file "$CERT" --key-file "$KEY" \
-    --reloadcmd "systemctl restart laobing-tls 2>/dev/null || true" || return 1
+    --reloadcmd "systemctl restart laobing-tls laobing-singbox 2>/dev/null || true" || return 1
   chmod 600 "$KEY"
 }
 
@@ -237,6 +237,19 @@ except Exception:
     pass
 json.dump({"mode":mode,"host":host,"expires":exp,"note":note}, open(path,"w"), ensure_ascii=False)
 CERTPY
+# 证书档位写入 sing-box 设置并重生成配置：正规档订阅省略 insecure
+# （带 insecure=1 的 Hy2 链接会被新版 Xray 拒绝，v2rayN 延迟 -1），
+# 自签档带 pinSHA256 指纹。必须在服务启动前完成。
+PYTHONPATH="$APP_DIR" python3 - "$DATA_DIR" <<'TLSPY' || warn "TLS 设置对账失败，面板首次打开时会自动对账"
+import sys
+from pathlib import Path
+import laobing_features as lb
+d = Path(sys.argv[1])
+s = lb.load_settings(d)
+lb.save_settings(d, s)
+print("  TLS对账  :", s.get("tls_host"), "insecure=" + str(s.get("tls_insecure")),
+      "pin=" + ("有" if s.get("tls_pin_sha256") else "无"))
+TLSPY
 
 # ---------- 7. systemd 服务 ----------
 UNIT_DIR="/etc/systemd/system"

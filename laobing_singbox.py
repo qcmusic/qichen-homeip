@@ -64,6 +64,7 @@ def default_settings(host="YOUR_SERVER_IP"):
         "tls_sni": "",
         "tls_host": "",
         "tls_insecure": True,
+        "tls_pin_sha256": "",  # 自签档证书指纹，Hy2 链接 pinSHA256
         "cert_path": "cert.pem",
         "key_path": "key.pem",
         "home_socks": {"server": "127.0.0.1", "port": 8500,
@@ -186,7 +187,14 @@ def share_links(s):
         links["vmess"] = "vmess://" + base64.b64encode(
             json.dumps(vm).encode()).decode()
     if s["enabled"]["hy2"]:
-        q = f"sni={tls_sni}" + ("&insecure=1" if tls_insecure else "")
+        # Hy2 在 v2rayN 走 Xray 内核：新版已移除 allowInsecure，
+        # insecure=1 会让内核拒绝启动（延迟 -1）。自签档改用
+        # pinSHA256 证书指纹固定（insecure=0），正规证书两者都不带。
+        pin = str(s.get("tls_pin_sha256") or "")
+        if tls_insecure and pin:
+            q = f"sni={tls_sni}&insecure=0&pinSHA256={pin}"
+        else:
+            q = f"sni={tls_sni}" + ("&insecure=1" if tls_insecure else "")
         links["hy2"] = (f"hysteria2://{pw}@{tls_host}:{s['ports']['hy2']}"
                         f"?{q}#{node_name('hy2', s)}")
     if s["enabled"]["tuic"]:
@@ -235,7 +243,9 @@ def clash_yaml(s):
         lines += [f"  - name: {node_name('hy2', s)}", "    type: hysteria2",
                   f"    server: {tls_host}", f"    port: {s['ports']['hy2']}",
                   f"    password: {pw}", f"    sni: {tls_sni}"]
-        if tls_insecure:
+        if tls_insecure and s.get("tls_pin_sha256"):
+            lines.append(f"    fingerprint: {s['tls_pin_sha256']}")
+        elif tls_insecure:
             lines.append("    skip-cert-verify: true")
     if s["enabled"]["tuic"]:
         lines += [f"  - name: {node_name('tuic', s)}", "    type: tuic",

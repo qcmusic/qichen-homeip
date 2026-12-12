@@ -4,7 +4,9 @@
 kill-switch 明示、系统状态、节点池三档数字、首发阵容、代理设置页。
 只借鉴同类产品的功能思路，代码与文案全部自写。
 """
+import base64
 import ctypes
+import hashlib
 import json
 import os
 import re
@@ -78,6 +80,8 @@ def load_settings(data_dir: Path):
                     s["socks_username"] = "laobing"; dirty = True
                 if not s.get("socks_password"):
                     s["socks_password"] = secrets.token_urlsafe(18); dirty = True
+                if reconcile_tls(data_dir, s):
+                    dirty = True
                 if dirty:
                     save_settings(data_dir, s)
                 return s
@@ -93,6 +97,58 @@ def load_settings(data_dir: Path):
                            "password": s["proxy"]["socks_password"]}
         save_settings(data_dir, s)
         return s
+
+
+def _cert_pin_sha256(cert_path):
+    """证书 DER 的 SHA256 指纹（64 位小写 hex，Xray pinSHA256 格式）。"""
+    try:
+        pem = Path(cert_path).read_text()
+        # fullchain 只取第一张（叶子）证书
+        m = re.search(r"-----BEGIN CERTIFICATE-----\s*([A-Za-z0-9+/=\s]+?)"
+                      r"-----END CERTIFICATE-----", pem)
+        der = base64.b64decode(re.sub(r"\s", "", m.group(1)))
+        return hashlib.sha256(der).hexdigest()
+    except Exception:
+        return ""
+
+
+def reconcile_tls(data_dir: Path, s):
+    """证书档位与订阅 TLS 参数对账（自愈）。
+
+    历史 bug：安装器签了正规域名/IP 证书只给面板入口用，从未写入
+    sing-box 设置，订阅默认 tls_insecure=True + sni=apple.com，
+    Hy2 链接带 insecure=1 被新版 Xray 拒绝，v2rayN 延迟 -1，
+    而 TUIC/AnyTLS 走 sing-box 内核不受影响。
+    规则：已有人工配置的正规证书（tls_insecure=False 且证书文件在）
+    不覆盖；否则按 cert_status.json 档位采用面板证书：
+    domain/ip 正规档省略 insecure；selfsigned 档带 pinSHA256 指纹。
+    返回是否有改动。"""
+    ext_cert, ext_key = s.get("tls_cert_path"), s.get("tls_key_path")
+    if (ext_cert and ext_key and Path(ext_cert).exists()
+            and Path(ext_key).exists() and not s.get("tls_insecure", True)
+            and s.get("tls_sni")):
+        return False  # 人工正规证书配置（如中转机域名证书），不覆盖
+    cert = Path(data_dir) / "panel-cert.pem"
+    key = Path(data_dir) / "panel-key.pem"
+    if not (cert.exists() and key.exists()):
+        return False
+    try:
+        status = json.loads((Path(data_dir) / "cert_status.json").read_text())
+    except Exception:
+        status = {}
+    mode = str(status.get("mode") or "")
+    host = str(status.get("host") or s.get("host") or "")
+    if mode not in ("domain", "ip", "selfsigned") or not host:
+        return False
+    new = {"tls_cert_path": str(cert), "tls_key_path": str(key),
+           "tls_host": host, "tls_sni": host,
+           "tls_insecure": mode == "selfsigned",
+           "tls_pin_sha256": _cert_pin_sha256(cert)
+           if mode == "selfsigned" else ""}
+    changed = any(s.get(k) != v for k, v in new.items())
+    if changed:
+        s.update(new)
+    return changed
 
 
 def ensure_cert(data_dir: Path, s):
@@ -129,6 +185,7 @@ def save_settings(data_dir: Path, s):
             f.chmod(0o600)
         except OSError:
             pass
+        reconcile_tls(data_dir, s)
         ensure_cert(data_dir, s)
         cfg = sg.build_config(s)
         (data_dir / "sing-box.json").write_text(
