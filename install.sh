@@ -377,6 +377,33 @@ if [ "$SWAP_MB" != "0" ] && [ ! -f /swapfile-laobing ]; then
   fi
 fi
 
+# ---------- 9.5 SOCKS5 入站自检（21006 账号密码与订阅一致） ----------
+if [ "$DRY_RUN" != "1" ]; then
+  if python3 - "$DATA_DIR/laobing_settings.json" <<'PYEOF'
+import json, socket, sys, time
+s = json.load(open(sys.argv[1]))
+port = int(s.get("ports", {}).get("socks", 21006))
+u = str(s.get("socks_username", "laobing")).encode()
+p = str(s.get("socks_password", "")).encode()
+for _ in range(10):  # sing-box 刚重启，等监听就绪
+    try:
+        c = socket.create_connection(("127.0.0.1", port), timeout=3)
+        break
+    except OSError:
+        time.sleep(1)
+else:
+    sys.exit(1)
+c.sendall(b"\x05\x01\x02")
+assert c.recv(2) == b"\x05\x02"
+c.sendall(b"\x01" + bytes([len(u)]) + u + bytes([len(p)]) + p)
+assert c.recv(2) == b"\x01\x00"
+c.close()
+PYEOF
+  then say "SOCKS5 入站自检通过（21006 账号密码与订阅一致）"
+  else warn "SOCKS5 入站自检未通过：查 systemctl status laobing-singbox 与 21006 监听"
+  fi
+fi
+
 # ---------- 10. 完成摘要 ----------
 PANEL_HOST="${DOMAIN:-$PUBLIC_IP}"
 echo

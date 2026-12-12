@@ -8,6 +8,7 @@
 import base64
 import json
 import secrets
+import urllib.parse
 import uuid as uuidlib
 
 PROTOCOLS = [
@@ -208,10 +209,15 @@ def share_links(s):
         links["anytls"] = (f"anytls://{pw}@{tls_host}:{s['ports']['anytls']}"
                            f"?{q}#{node_name('anytls', s)}")
     if s["enabled"].get("socks", True):
-        cred = base64.b64encode(
-            f"{s.get('socks_username','laobing')}:{s.get('socks_password','')}".encode()).decode()
+        # 凭据用 URL-safe base64 去填充：标准 base64 的 +/= 出现在
+        # userinfo 里会被部分客户端的 URI 解析器改写/截断，解析出的
+        # 账号密码与 sing-box 入站对不上，节点在、延迟 -1。
+        # v2rayN 自己的导出也是去填充格式，解码端兼容 -_。
+        cred = base64.urlsafe_b64encode(
+            f"{s.get('socks_username','laobing')}:{s.get('socks_password','')}".encode()
+        ).decode().rstrip("=")
         links["socks"] = (f"socks://{cred}@{host}:{s['ports'].get('socks',21006)}"
-                          f"#{node_name('socks', s)}")
+                          f"#{urllib.parse.quote(node_name('socks', s))}")
     return links
 
 
