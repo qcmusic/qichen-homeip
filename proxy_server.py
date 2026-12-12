@@ -266,11 +266,26 @@ def udp_associate(client: socket.socket) -> None:
     bnd_ip, bnd_port = relay_sock.getsockname()
     client.sendall(b"\x05\x00\x00\x01" + socket.inet_aton(bnd_ip) + bnd_port.to_bytes(2, "big"))
     client_addr = None
+
+    def new_upstream() -> socket.socket | None:
+        # 隧道切换后旧 tun0 消失，绑旧设备的 socket 会黑洞；出错即重建。
+        try:
+            sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, b"tun0")
+            return sock
+        except OSError:
+            return None
+
     try:
         while True:
-            readable, _, errored = select.select([client, relay_sock, upstream], [], [client], 120)
-            if errored or not readable:
+            # 不因空闲退出：sing-box 会复用 UDP 关联，空闲回收后
+            # 它仍往旧中继端口发包，DNS/UDP 直接黑洞。关联生命周期
+            # 只跟随 TCP 控制连接（客户端断开即退出）。
+            readable, _, errored = select.select([client, relay_sock, upstream], [], [client], 30)
+            if errored:
                 return
+            if not readable:
+                continue
             for source in readable:
                 if source is client:
                     if not client.recv(4096):
@@ -292,9 +307,25 @@ def udp_associate(client: socket.socket) -> None:
                         port = int.from_bytes(data[off:off+2], "big"); off += 2
                     except Exception:
                         continue
-                    upstream.sendto(data[off:], (host, port))
+                    try:
+                        upstream.sendto(data[off:], (host, port))
+                    except OSError:
+                        fresh = new_upstream()
+                        if fresh is None:
+                            continue  # 隧道未就绪：丢包，绝不回落直连
+                        upstream.close(); upstream = fresh
+                        try:
+                            upstream.sendto(data[off:], (host, port))
+                        except OSError:
+                            continue
                 else:
-                    data, addr = upstream.recvfrom(65536)
+                    try:
+                        data, addr = upstream.recvfrom(65536)
+                    except OSError:
+                        fresh = new_upstream()
+                        if fresh is not None:
+                            upstream.close(); upstream = fresh
+                        continue
                     if client_addr:
                         header = b"\x00\x00\x00\x01" + socket.inet_aton(addr[0]) + addr[1].to_bytes(2, "big")
                         relay_sock.sendto(header + data, client_addr)

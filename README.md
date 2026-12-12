@@ -69,6 +69,15 @@ UDP 21003/21004/21006。
 `LAOBING_CERT_MODE=ip|domain|selfsigned`。更多选项见 install.sh 头注释
 与 docs/INSTALL.md。
 
+## 故障排查
+
+- **Reality 连不上 / DNS 解析失败**：sing-box 的 DNS 走 TCP 经家宽
+  socks（detour home），不依赖 UDP 中继；若家宽隧道未就绪
+  （面板显示种子池懒探测验证中），等首发连上再测。家宽断线时
+  DNS 同步断开、不回落机房直连解析，这是 Kill-Switch 设计，
+  不是故障。旧版本若 DNS 为 UDP 类型，重跑安装命令或更新后
+  在面板保存一次代理设置即可重生成配置。
+
 ## 风险提示
 
 VPNGate 为第三方志愿者节点，稳定性、速度与隐私无保证；

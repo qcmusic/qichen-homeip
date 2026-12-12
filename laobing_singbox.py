@@ -144,7 +144,11 @@ def build_config(s, listen="0.0.0.0"):
                           "outbound": s["exits"][key]})
     return {
         "log": {"level": "warn", "timestamp": True},
-        "dns": {"servers": [{"type": "udp", "tag": "remote",
+        # DNS 走 TCP 经家宽 socks：不依赖 UDP ASSOCIATE（空闲关联被回收/
+        # 隧道切换后旧关联黑洞都会让 UDP DNS 失败，进而 Reality 握手
+        # 解析 apple.com 失败）。TCP CONNECT 每次新建、绑 tun0，
+        # kill-switch 语义不变：家宽断则 DNS 断，绝不回落直连解析。
+        "dns": {"servers": [{"type": "tcp", "tag": "remote",
                              "server": "8.8.8.8", "detour": "home"}],
                 "final": "remote", "strategy": "ipv4_only"},
         "inbounds": inbounds,
