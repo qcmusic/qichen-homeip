@@ -1697,11 +1697,32 @@ def connection_ready_for_ui(state: dict[str, Any] | None = None) -> bool:
     )
 
 def sort_all_nodes(nodes: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    # 默认排序：优选国（默认服务器所在国）置顶 → 可用状态 → 纯净度
+    # 高→低 → 延迟低→高。旧版按国家代码字母序，优选韩国时加拿大/
+    # 日本反而排在韩国前面，观众无法理解。
+    home = home_country()
+    try:
+        import laobing_features as _lb
+        purity_of = _lb.purity
+    except Exception:
+        purity_of = None
+
     def display_key(node: dict[str, Any]) -> tuple:
         status = "available" if node.get("active") else node.get("probe_status")
         rank = {"available": 0, "testing": 1, "unavailable": 3}.get(status, 2)
-        country = str(node.get("country_short") or node.get("country") or "~").upper()
-        return (rank, country, not node.get("active"), parse_int(node.get("latency_ms")) or 999999, str(node.get("id") or ""))
+        country = str(node.get("country_short") or "").upper()
+        preferred = 0 if home and country == home else 1
+        score = -1
+        if purity_of is not None:
+            try:
+                value = purity_of(node).get("score")
+                if value is not None:
+                    score = value
+            except Exception:
+                pass
+        return (preferred, rank, not node.get("active"), -score,
+                parse_int(node.get("latency_ms")) or 999999,
+                str(node.get("id") or ""))
 
     return sorted(nodes, key=display_key)
 
@@ -3780,7 +3801,7 @@ INDEX_HTML = r"""<!doctype html>
       box-sizing:border-box}
     .node-table .switch-btn{min-width:72px}
     .lb-standby-row{display:grid;align-items:center;column-gap:10px;
-      grid-template-columns:132px 22px 84px 150px 104px minmax(110px,1fr) 130px 64px;
+      grid-template-columns:132px 22px 84px 150px 104px minmax(110px,1fr) 130px 64px 64px;
       min-height:40px;padding:4px 0;border-bottom:1px solid #e3eefb;
       font-variant-numeric:tabular-nums}
     .lb-standby-row .lb-badge{text-align:center;white-space:nowrap}
@@ -3801,7 +3822,7 @@ INDEX_HTML = r"""<!doctype html>
     .lb-manual-row svg.lb-flag{margin-right:0}
     .lb-manual-row .lb-badge{text-align:center}
     @media (max-width:760px){
-      .lb-standby-row{grid-template-columns:104px 22px 64px 124px 96px 1fr 56px}
+      .lb-standby-row{grid-template-columns:104px 22px 64px 124px 96px 1fr 56px 56px}
       .lb-sb-speed{display:none}
       .lb-sb-avail{display:none}
       .lb-proto-row{grid-template-columns:120px 1fr 88px}
@@ -4386,8 +4407,8 @@ async function lbLoad(poll){
   if(sb.cold) rows.push(['替补 · 可秒上场',sb.cold]);
   (sb.pre_cold||[]).forEach((n,i)=>rows.push([`预备队 ${i+1}`,n]));
   document.getElementById('lb_standby').innerHTML = rows.map(([t,n])=> n ?
-    `<div class="lb-standby-row"><span class="lb-badge ${t==='首发'?'lb-green':'lb-yellow'}">${t}${n.country_diff?' · 国家不同':''}</span>${lbFlag(n.country_code)}<span class="lb-sb-country">${n.country||''}</span><span class="lb-sb-ip">${n.ip||''}</span><span>${lbIpTypeBadge(n.ip_type)}<br>${lbPurityBadge(n.purity)}</span><span class="lb-sb-speed">${lbSpeed(n.speed)}</span><span class="lb-sb-avail">${n.availability||''}</span><button type="button" onclick="lbHeat('${n.country_code}','${n.country||''}')">时段</button></div>`
-    : `<div class="lb-standby-row"><span class="lb-badge lb-red">首发 · 未连接</span>${lbFlag('')}<span class="lb-sb-country">—</span><span class="lb-sb-ip" style="color:#c62828">尚未连上隧道，替补已待命</span><span>${lbIpTypeBadge('')}<br>${lbPurityBadge(null)}</span><span class="lb-sb-speed">—</span><span class="lb-sb-avail"></span><button type="button" disabled>时段</button></div>`).join('')
+    `<div class="lb-standby-row"><span class="lb-badge ${t==='首发'?'lb-green':'lb-yellow'}">${t}${n.country_diff?' · 国家不同':''}</span>${lbFlag(n.country_code)}<span class="lb-sb-country">${n.country||''}</span><span class="lb-sb-ip">${n.ip||''}</span><span>${lbIpTypeBadge(n.ip_type)}<br>${lbPurityBadge(n.purity)}</span><span class="lb-sb-speed">${lbSpeed(n.speed)}</span><span class="lb-sb-avail">${n.availability||''}</span>${t==='首发'?'<button type="button" disabled>当前</button>':`<button type="button" ${n.probe_status==='available'?'':'disabled title="节点尚未验证可用"'} onclick="connectNode('${n.id}')">切换</button>`}<button type="button" onclick="lbHeat('${n.country_code}','${n.country||''}')">时段</button></div>`
+    : `<div class="lb-standby-row"><span class="lb-badge lb-red">首发 · 未连接</span>${lbFlag('')}<span class="lb-sb-country">—</span><span class="lb-sb-ip" style="color:#c62828">尚未连上隧道，替补已待命</span><span>${lbIpTypeBadge('')}<br>${lbPurityBadge(null)}</span><span class="lb-sb-speed">—</span><span class="lb-sb-avail"></span><button type="button" disabled>切换</button><button type="button" disabled>时段</button></div>`).join('')
     + ((sb.cold||(sb.pre_cold||[]).length) ? '' : '<div>暂无替补/预备队节点（节点池验证后自动排队）</div>');
   if(typeof renderList==='function') renderList();
   const f=document.getElementById('lb_settings'), s=d.proxy_settings;
