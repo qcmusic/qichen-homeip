@@ -2595,6 +2595,30 @@ def collector_loop(startup_preference: str = "") -> None:
             
         service_stopping.wait(sleep_time)
 
+ROOT_HINT_HTML = r"""<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <link rel="icon" href="data:,">
+  <title>云上老兵 · 家宽版</title>
+  <style>
+    body{font-family:system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;
+      background:linear-gradient(180deg,#dbeafe,#eff6ff);color:#1e3a5f;margin:0;
+      min-height:100vh;display:flex;align-items:center;justify-content:center;padding:20px;box-sizing:border-box}
+    main{background:#fff;border-radius:16px;box-shadow:0 8px 30px rgba(30,64,175,.15);
+      max-width:520px;padding:32px 36px;line-height:1.8}
+    h1{font-size:22px;margin:0 0 12px} p{margin:8px 0;color:#475569}
+  </style>
+</head>
+<body><main>
+  <h1>云上老兵 · 家宽版</h1>
+  <p>服务运行正常。面板不在根路径，请使用<strong>安装完成时终端打印的完整面板地址</strong>（带随机路径的那一条）打开。</p>
+  <p>地址丢了？登录服务器查看安装摘要记录，或重跑安装命令查看。</p>
+</main></body>
+</html>
+"""
+
 LOGIN_HTML = r"""<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -6378,6 +6402,12 @@ def reserve_login_attempt(address: str) -> bool:
 
 
 class Handler(BaseHTTPRequestHandler):
+    # 必须显式 HTTP/1.1：默认 HTTP/1.0 响应行 + 客户端 HTTP/1.1 keep-alive
+    # 时，若响应无 Content-Length，客户端会一直等连接关闭而挂起。
+    # 本类所有响应均带 Content-Length（send_bytes/send_json/登录/登出/
+    # validate_path 的 302/404），与 keep-alive 配套。
+    protocol_version = "HTTP/1.1"
+
     def uses_https(self) -> bool:
         if not UI_TRUST_LOOPBACK_PROXY:
             return False
@@ -6458,13 +6488,32 @@ class Handler(BaseHTTPRequestHandler):
         if request_path == f"/{secret_path}":
             self.send_response(HTTPStatus.FOUND)
             self.send_header("Location", f"/{secret_path}/")
+            self.send_header("Content-Length", "0")
+            self.send_header("Cache-Control", "no-store")
             self.end_headers()
             return ""
         prefix = f"/{secret_path}/"
         if request_path.startswith(prefix):
             return "/" + request_path[len(prefix):]
+        if request_path == "/" and self.command == "GET":
+            # 手输域名:8443/ 是常态：给友好提示页（不暴露 secret_path/账号），
+            # 别让用户对着 404 以为服务挂了。
+            self.send_bytes(ROOT_HINT_HTML.encode("utf-8"),
+                            "text/html; charset=utf-8")
+            return ""
+        # 错误路径：带 body + Content-Length，keep-alive 下客户端能立刻结束；
+        # POST 等带请求体的错误路径未读 body，关连接避免残留字节污染下一请求。
+        body = "404 Not Found\n".encode("utf-8")
         self.send_response(HTTPStatus.NOT_FOUND)
+        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        if self.command not in ("GET", "HEAD"):
+            self.send_header("Connection", "close")
+            self.close_connection = True
         self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
         return ""
 
     def log_message(self, format: str, *args: Any) -> None:

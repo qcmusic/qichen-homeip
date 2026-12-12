@@ -1398,6 +1398,51 @@ class ManagerLogicTests(unittest.TestCase):
         self.assertFalse((manager.DATA_DIR / "ui_bootstrap.json").exists())
 
 
+class HandlerResponseLengthTests(unittest.TestCase):
+    """回归：validate_path 裸 404/302 无 Content-Length 时，
+    HTTP/1.1 keep-alive 客户端永远等不到响应结束（浏览器卡死）。"""
+
+    def test_root_wrong_path_and_redirect_end_promptly_on_keepalive(self) -> None:
+        cfg = manager.load_ui_config()
+        secret = cfg["secret_path"]
+        with manager.DualStackHTTPServer(("127.0.0.1", 0), manager.Handler) as server:
+            worker = threading.Thread(target=server.serve_forever, daemon=True)
+            worker.start()
+            conn = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=3)
+            try:
+                # 根路径：友好提示页，不暴露 secret_path
+                conn.request("GET", "/")
+                res = conn.getresponse()
+                body = res.read().decode("utf-8")
+                self.assertEqual(200, res.status)
+                self.assertEqual("HTTP/1.1", f"HTTP/{res.version // 10}.{res.version % 10}")
+                self.assertEqual(str(len(body.encode("utf-8"))),
+                                 res.getheader("Content-Length"))
+                self.assertNotIn(secret, body)
+                # 同一 keep-alive 连接继续：错误路径 404 带长度、立刻结束
+                conn.request("GET", "/no-such-path")
+                res = conn.getresponse()
+                self.assertEqual(404, res.status)
+                self.assertEqual(b"404 Not Found\n", res.read())
+                self.assertEqual("14", res.getheader("Content-Length"))
+                # 无尾斜杠的 secret 路径：302 带 Content-Length: 0
+                conn.request("GET", f"/{secret}")
+                res = conn.getresponse()
+                self.assertEqual(302, res.status)
+                self.assertEqual(f"/{secret}/", res.getheader("Location"))
+                self.assertEqual("0", res.getheader("Content-Length"))
+                self.assertEqual(b"", res.read())
+                # 正确随机路径：登录页正常返回（同一连接复用）
+                conn.request("GET", f"/{secret}/")
+                res = conn.getresponse()
+                self.assertEqual(200, res.status)
+                self.assertIn("安全登录", res.read().decode("utf-8"))
+            finally:
+                conn.close()
+                server.shutdown()
+                worker.join(2)
+
+
 class ProxyServerConcurrencyTests(unittest.TestCase):
     def test_dns_failure_never_uses_the_system_resolver(self) -> None:
         with (
