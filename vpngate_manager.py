@@ -2882,17 +2882,17 @@ LOGIN_HTML = r"""<!DOCTYPE html>
       <h2 class="login-title">云上老兵 · 家宽版</h2>
       <p class="login-subtitle">请输入您的管理账号和安全密码以继续</p>
       
-      <form id="login_form" onsubmit="handleLogin(event)">
+      <form id="lbv4-login-form" name="lbv4-login-form" autocomplete="off" onsubmit="handleLogin(event)">
         <div class="form-group">
-          <label class="form-label" for="username">管理账号</label>
+          <label class="form-label" for="lbv4-username">管理账号</label>
           <div class="input-wrapper">
-            <input type="text" id="username" name="username" class="input-field" placeholder="请输入管理账号" required autocomplete="username">
+            <input type="text" id="lbv4-username" name="lbv4-username" class="input-field" placeholder="请输入管理账号" required autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
           </div>
         </div>
         <div class="form-group" style="margin-top: 16px;">
-          <label class="form-label" for="password">安全密码</label>
+          <label class="form-label" for="lbv4-password">安全密码</label>
           <div class="input-wrapper">
-            <input type="password" id="password" name="password" class="input-field" placeholder="请输入安全密码" required autocomplete="current-password">
+            <input type="password" id="lbv4-password" name="lbv4-password" class="input-field" placeholder="请输入安全密码" required autocomplete="new-password" autocapitalize="off" autocorrect="off" spellcheck="false">
           </div>
           <div id="error_text" class="error-message"></div>
         </div>
@@ -2918,8 +2918,8 @@ LOGIN_HTML = r"""<!DOCTYPE html>
 
     async function handleLogin(e) {
       e.preventDefault();
-      const uname = document.getElementById("username").value.trim();
-      const pwd = document.getElementById("password").value;
+      const uname = document.getElementById("lbv4-username").value.trim();
+      const pwd = document.getElementById("lbv4-password").value;
       const errorText = document.getElementById("error_text");
       const submitBtn = document.getElementById("submit_btn");
       
