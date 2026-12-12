@@ -209,13 +209,13 @@ def share_links(s):
         links["anytls"] = (f"anytls://{pw}@{tls_host}:{s['ports']['anytls']}"
                            f"?{q}#{node_name('anytls', s)}")
     if s["enabled"].get("socks", True):
-        # 凭据用 URL-safe base64 去填充：标准 base64 的 +/= 出现在
-        # userinfo 里会被部分客户端的 URI 解析器改写/截断，解析出的
-        # 账号密码与 sing-box 入站对不上，节点在、延迟 -1。
-        # v2rayN 自己的导出也是去填充格式，解码端兼容 -_。
-        cred = base64.urlsafe_b64encode(
-            f"{s.get('socks_username','laobing')}:{s.get('socks_password','')}".encode()
-        ).decode().rstrip("=")
+        # 凭据用明文 user:pass（URL 编码）：base64 userinfo 只有
+        # 新版 v2rayN SocksFmt 能解，旧版按 user:pass 拆分会得到
+        # 空账号密码，服务端日志 authentication failed username=
+        # ——TCP 测速通、真实延迟 -1，两台机器同现。明文格式
+        # 新旧解析器都支持（新版见冒号直接拆分）。
+        cred = (urllib.parse.quote(str(s.get('socks_username', 'laobing')), safe='')
+                + ":" + urllib.parse.quote(str(s.get('socks_password', '')), safe=''))
         links["socks"] = (f"socks://{cred}@{host}:{s['ports'].get('socks',21006)}"
                           f"#{urllib.parse.quote(node_name('socks', s))}")
     return links

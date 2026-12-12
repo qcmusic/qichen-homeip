@@ -18,7 +18,7 @@ def v2rayn_parse_socks(link):
     """模拟 v2rayN SocksFmt.ResolveSocksNew：Uri 解析 + UrlDecode
     userinfo + Base64Decode（-_->+/、去空格、补填充）。"""
     u = urllib.parse.urlsplit(link)
-    raw = urllib.parse.unquote(u.username or "")
+    raw = urllib.parse.unquote(u.netloc.rsplit("@", 1)[0])
     if ":" in raw:
         user, pw = raw.split(":", 1)
     else:
@@ -35,8 +35,13 @@ class SocksLinkTests(unittest.TestCase):
             s["socks_username"] = "laobing"
             s["socks_password"] = pw
             link = sg.share_links(s)["socks"]
-            userinfo = link.split("://", 1)[1].split("@", 1)[0]
-            self.assertNotRegex(userinfo, r"[+/=]")
+            # 明文 user:pass：旧版 v2rayN 按冒号拆分也能拿到凭据
+            # （base64 userinfo 旧版解析为空账号，真实延迟 -1）
+            userinfo = link.split("://", 1)[1].rsplit("@", 1)[0]
+            self.assertIn(":", userinfo)
+            old_user, old_pw = (urllib.parse.unquote(x)
+                                for x in userinfo.split(":", 1))
+            self.assertEqual((old_user, old_pw), ("laobing", pw))
             user, got_pw, host, port = v2rayn_parse_socks(link)
             self.assertEqual((user, got_pw), ("laobing", pw))
             self.assertEqual((host, port), ("bigtokyo.example.com", 21006))
