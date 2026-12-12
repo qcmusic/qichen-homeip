@@ -1,0 +1,26 @@
+{
+  "total": 5765,
+  "servers": 5538,
+  "countries": 73,
+  "residential_classified": 5708,
+  "verified_residential": 0,
+  "available": 0,
+  "seen_last_24h": 2385,
+  "seen_last_7d": 5765,
+  "before": 5567,
+  "added": 198,
+  "enriched_ips": 198,
+  "sources": {
+    "official": {
+      "url": "https://www.vpngate.net/api/iphone/",
+      "rows": 98
+    },
+    "mirror_pool": {
+      "rows": 4951
+    }
+  },
+  "built_at": 1797069658,
+  "pool_file": "/home/hatch/workspace/aimilivpn-research/laobing-homeip/seed/seed_pool.json.gz",
+  "pool_bytes": 305800,
+  "sha256": "caf261fcce61c24a51c99cbe603f004e1fcfd72affeeaae97952792d9bad97b0"
+}

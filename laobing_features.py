@@ -1,0 +1,708 @@
+"""云上老兵 · 家宽版新增功能层（独立实现，GPL-3.0）。
+
+合并进上游面板的功能：六协议管理、订阅/二维码、出口状态卡、
+kill-switch 明示、系统状态、节点池三档数字、首发阵容、代理设置页。
+只借鉴同类产品的功能思路，代码与文案全部自写。
+"""
+import ctypes
+import json
+import os
+import re
+import secrets
+import subprocess
+import threading
+import time
+from pathlib import Path
+
+import laobing_singbox as sg
+
+_lock = threading.RLock()
+SETTINGS_NAME = "laobing_settings.json"
+
+
+def malloc_trim():
+    """扫描/解析大 CSV 后把堆还给系统，小内存机器关键。"""
+    try:
+        ctypes.CDLL("libc.so.6").malloc_trim(0)
+    except Exception:
+        pass
+
+
+def default_proxy_settings():
+    return {
+        # 代理设置页（借鉴同类产品功能面，改进：随机密码、住宅默认、
+        # 回退明示告警、合理默认阈值）
+        "proxy_port": 8500,
+        "allowlist": ["127.0.0.1/32"],
+        "socks_username": "laobing",
+        "socks_password": secrets.token_urlsafe(18),  # 安装时随机，非公开默认值
+        "routing_mode": "auto",  # auto/fixed_ip/fixed_region/favorites
+        "protocol_filter": ["openvpn"],
+        "latency_max_ms": 300,
+        "speed_min_mbps": 5,
+        "ip_type_pref": "residential",  # residential/any/datacenter
+        "residential_fallback_warn": True,  # 回退机房时面板明示，不静默
+        "mode": "auto",  # auto/manual
+        "country_blacklist": [],  # 国家代码黑名单，选节点/阵容时排除
+        "preferred_region": "",  # 优先地区国家代码（fixed_region 时生效）
+    }
+
+
+def load_settings(data_dir: Path):
+    f = data_dir / SETTINGS_NAME
+    with _lock:
+        if f.exists():
+            try:
+                s = json.loads(f.read_text())
+                s.setdefault("proxy", default_proxy_settings())
+                for k, v in default_proxy_settings().items():
+                    s["proxy"].setdefault(k, v)
+                dirty = False
+                if not s.get("reality_private_key"):
+                    priv, pub = sg._x25519_keypair()
+                    s["reality_private_key"], s["reality_public_key"] = priv, pub
+                    dirty = True
+                if not re.fullmatch(r"[A-Za-z0-9_-]{16,64}",
+                                    str(s.get("subscription_token") or "")):
+                    # 订阅短链 /s/<token>：随机 token 即访问凭据，可在面板重置
+                    s["subscription_token"] = secrets.token_hex(16)
+                    dirty = True
+                # 六协议迁移：老设置补 SOCKS5 入站/出口/端口/随机凭据
+                for k, _n, dflt_exit, dflt_port in sg.PROTOCOLS:
+                    for field, val in (("exits", dflt_exit), ("ports", dflt_port),
+                                       ("enabled", True)):
+                        s.setdefault(field, {})
+                        if k not in s[field]:
+                            s[field][k] = val; dirty = True
+                if not s.get("socks_username"):
+                    s["socks_username"] = "laobing"; dirty = True
+                if not s.get("socks_password"):
+                    s["socks_password"] = secrets.token_urlsafe(18); dirty = True
+                if dirty:
+                    save_settings(data_dir, s)
+                return s
+            except Exception:
+                pass
+        s = sg.default_settings(os.environ.get("LAOBING_HOST", "YOUR_SERVER_IP"))
+        s["subscription_token"] = secrets.token_hex(16)
+        # 家宽出站默认指向本机代理口，凭据与代理设置页一致
+        s["proxy"] = default_proxy_settings()
+        s["home_socks"] = {"server": "127.0.0.1",
+                           "port": s["proxy"]["proxy_port"],
+                           "username": s["proxy"]["socks_username"],
+                           "password": s["proxy"]["socks_password"]}
+        save_settings(data_dir, s)
+        return s
+
+
+def ensure_cert(data_dir: Path, s):
+    """Hy2/TUIC/AnyTLS 需要 TLS 证书：有域名正规证书优先用它
+    （tls_cert_path/tls_key_path，订阅不带 insecure），缺失时自签。"""
+    ext_cert, ext_key = s.get("tls_cert_path"), s.get("tls_key_path")
+    if ext_cert and ext_key and Path(ext_cert).exists() and Path(ext_key).exists():
+        s["cert_path"], s["key_path"] = ext_cert, ext_key
+        return
+    cert = data_dir / "cert.pem"
+    key = data_dir / "key.pem"
+    s["cert_path"], s["key_path"] = str(cert), str(key)
+    if cert.exists() and key.exists():
+        return
+    data_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        subprocess.run(
+            ["openssl", "req", "-x509", "-newkey", "ec",
+             "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes",
+             "-keyout", str(key), "-out", str(cert), "-days", "3650",
+             "-subj", "/CN=laobing-homeip"],
+            capture_output=True, timeout=20, check=True)
+        key.chmod(0o600)
+    except Exception:
+        pass
+
+
+def save_settings(data_dir: Path, s):
+    with _lock:
+        data_dir.mkdir(parents=True, exist_ok=True)
+        f = data_dir / SETTINGS_NAME
+        f.write_text(json.dumps(s, ensure_ascii=False, indent=2))
+        try:
+            f.chmod(0o600)
+        except OSError:
+            pass
+        ensure_cert(data_dir, s)
+        cfg = sg.build_config(s)
+        (data_dir / "sing-box.json").write_text(
+            json.dumps(cfg, ensure_ascii=False, indent=2))
+    return s
+
+
+def toggle_exit(data_dir: Path, proto: str):
+    s = load_settings(data_dir)
+    if proto in s["exits"]:
+        s["exits"][proto] = "home" if s["exits"][proto] == "direct" else "direct"
+        save_settings(data_dir, s)
+    return s
+
+
+def update_proxy_settings(data_dir: Path, payload: dict):
+    s = load_settings(data_dir)
+    p = s["proxy"]
+    if "proxy_port" in payload:
+        port = int(payload["proxy_port"])
+        if not (1024 <= port <= 65535):
+            raise ValueError("代理端口范围 1024-65535")
+        p["proxy_port"] = port
+    if "allowlist" in payload:
+        raw = payload["allowlist"]
+        if isinstance(raw, str):
+            raw = [x.strip() for x in raw.replace(",", "\n").splitlines() if x.strip()]
+        p["allowlist"] = [str(x)[:64] for x in raw][:32]
+    if payload.get("socks_username"):
+        p["socks_username"] = str(payload["socks_username"])[:64]
+    if payload.get("socks_password"):
+        p["socks_password"] = str(payload["socks_password"])[:128]
+    if payload.get("regen_password"):
+        p["socks_password"] = secrets.token_urlsafe(18)
+    for key, allowed in {
+        "routing_mode": {"auto", "fixed_ip", "fixed_region", "favorites"},
+        "ip_type_pref": {"residential", "any", "datacenter"},
+        "mode": {"auto", "manual"},
+    }.items():
+        if payload.get(key) in allowed:
+            p[key] = payload[key]
+    if "protocol_filter" in payload and isinstance(payload["protocol_filter"], list):
+        p["protocol_filter"] = [str(x)[:32] for x in payload["protocol_filter"]][:8]
+    if "latency_max_ms" in payload:
+        p["latency_max_ms"] = max(50, min(5000, int(payload["latency_max_ms"])))
+    if "speed_min_mbps" in payload:
+        p["speed_min_mbps"] = max(0, min(1000, float(payload["speed_min_mbps"])))
+    if "residential_fallback_warn" in payload:
+        p["residential_fallback_warn"] = bool(payload["residential_fallback_warn"])
+    if "country_blacklist" in payload:
+        raw = payload["country_blacklist"]
+        if isinstance(raw, str):
+            raw = re.split(r"[,\s]+", raw)
+        codes = []
+        for x in raw if isinstance(raw, list) else []:
+            c = str(x).strip().upper()
+            if re.fullmatch(r"[A-Z]{2}", c) and c not in codes:
+                codes.append(c)
+        p["country_blacklist"] = codes[:64]
+    if "preferred_region" in payload:
+        c = str(payload["preferred_region"] or "").strip().upper()
+        p["preferred_region"] = c if re.fullmatch(r"[A-Z]{2}", c) else ""
+    # 同步家宽出站凭据/端口
+    s["home_socks"] = {"server": "127.0.0.1", "port": p["proxy_port"],
+                       "username": p["socks_username"],
+                       "password": p["socks_password"]}
+    save_settings(data_dir, s)
+    return s
+
+
+SERVER_INFO_NAME = "server_info.json"
+_SERVER_TTL = 24 * 3600  # 服务器信息缓存 24h，不每次刷新都查
+_server_refreshing = False
+
+
+def _fetch_server_info():
+    """直连检测本机公网 IP + 地理/ISP（面板进程走默认路由，
+    不经家宽隧道，测到的是服务器本身）。失败返回 None。"""
+    import ipaddress
+    import urllib.request
+    sources = (
+        # ip-api 无 IP 参数即查调用方，lang=zh-CN 给中文地名
+        ("http://ip-api.com/json/?lang=zh-CN&fields=status,query,country,"
+         "countryCode,regionName,city,isp,org,as,hosting,proxy,mobile",
+         lambda d: {"ip": d.get("query"), "country": d.get("country"),
+                    "country_code": d.get("countryCode"),
+                    "region": d.get("regionName"), "city": d.get("city"),
+                    "isp": d.get("isp"), "org": d.get("org"),
+                    "asn": d.get("as"), "hosting": d.get("hosting"),
+                    "proxy": d.get("proxy"), "mobile": d.get("mobile")}
+         if d.get("status") == "success" else None),
+        ("https://ipapi.co/json/",
+         lambda d: {"ip": d.get("ip"), "country": d.get("country_name"),
+                    "country_code": d.get("country_code"),
+                    "region": d.get("region"), "city": d.get("city"),
+                    "isp": d.get("org"), "org": d.get("org"),
+                    "asn": d.get("asn"), "hosting": None,
+                    "proxy": None, "mobile": None}),
+    )
+    for url, parse in sources:
+        try:
+            req = urllib.request.Request(
+                url, headers={"User-Agent": "laobing-homeip"})
+            with urllib.request.urlopen(req, timeout=5) as r:
+                info = parse(json.loads(r.read().decode()))
+            ip = ipaddress.ip_address(str((info or {}).get("ip") or ""))
+            if not ip.is_global:
+                continue
+            info["ip"] = str(ip)
+            info["country_code"] = str(
+                info.get("country_code") or "").upper()
+            # 机房判定：hosting 标记优先，缺失时按运营商名粗判
+            if info.get("hosting") is None:
+                blob = f"{info.get('isp')} {info.get('org')}".lower()
+                info["hosting"] = any(k in blob for k in (
+                    "oracle", "amazon", "google", "microsoft", "azure",
+                    "cloud", "hosting", "datacenter", "data center",
+                    "vultr", "linode", "digitalocean", "hetzner", "ovh"))
+            info["checked_at"] = int(time.time())
+            return info
+        except Exception:
+            continue
+    return None
+
+
+def server_info(data_dir: Path, fallback_host=""):
+    """服务器信息（公网 IP/地区/ISP/机房判定），与家宽出口严格区分。
+
+    缓存落盘 data/server_info.json，24h 内直接用；过期/缺失时后台
+    线程刷新，本次先返回旧缓存或占位，绝不阻塞面板、不报错。"""
+    global _server_refreshing
+    f = Path(data_dir) / SERVER_INFO_NAME
+    cached = None
+    try:
+        cached = json.loads(f.read_text())
+    except Exception:
+        cached = None
+    fresh = bool(cached and time.time() - cached.get("checked_at", 0)
+                 < _SERVER_TTL)
+    if not fresh and not _server_refreshing:
+        _server_refreshing = True
+
+        def _refresh():
+            global _server_refreshing
+            try:
+                info = _fetch_server_info()
+                if info:
+                    Path(data_dir).mkdir(parents=True, exist_ok=True)
+                    f.write_text(json.dumps(info, ensure_ascii=False))
+            except Exception:
+                pass
+            finally:
+                _server_refreshing = False
+
+        threading.Thread(target=_refresh, daemon=True,
+                         name="laobing-server-info").start()
+    if cached:
+        return cached
+    # 尚无缓存：用设置里的 host（安装时写入的公网 IP/域名）占位
+    return {"ip": fallback_host or "", "country": "", "country_code": "",
+            "region": "", "city": "", "isp": "", "org": "", "asn": "",
+            "hosting": None, "checked_at": 0, "pending": True}
+
+
+def system_status():
+    mem = {}
+    try:
+        for line in Path("/proc/meminfo").read_text().splitlines():
+            k, _, v = line.partition(":")
+            mem[k] = int(v.split()[0]) // 1024
+    except Exception:
+        pass
+    st = os.statvfs("/")
+    rss = 0
+    try:
+        for line in Path("/proc/self/status").read_text().splitlines():
+            if line.startswith("VmRSS:"):
+                rss = int(line.split()[1]) // 1024
+    except Exception:
+        pass
+    return {"mem_total_mb": mem.get("MemTotal", 0),
+            "mem_avail_mb": mem.get("MemAvailable", 0),
+            "swap_total_mb": mem.get("SwapTotal", 0),
+            "swap_free_mb": mem.get("SwapFree", 0),
+            "load": [round(x, 2) for x in os.getloadavg()],
+            "disk_total_gb": st.f_blocks * st.f_frsize // 2**30,
+            "disk_free_gb": st.f_bavail * st.f_frsize // 2**30,
+            "panel_rss_mb": rss, "cpus": os.cpu_count()}
+
+
+_seed_cache = {"mtime": 0, "stats": None}
+
+
+def _seed_stats(data_dir):
+    """种子历史池统计（安装时导入 data/seed_pool.json.gz）。
+
+    只读统计不载入节点列表，护小内存；按 mtime 缓存。"""
+    p = Path(data_dir) / "seed_pool.json.gz"
+    try:
+        mtime = p.stat().st_mtime
+    except OSError:
+        return None
+    if _seed_cache["stats"] is not None and _seed_cache["mtime"] == mtime:
+        return _seed_cache["stats"]
+    try:
+        import laobing_seed as seed
+        stats = seed.pool_stats(seed.load_pool(p))
+    except Exception:
+        return None
+    _seed_cache.update(mtime=mtime, stats=stats)
+    malloc_trim()
+    return stats
+
+
+def pool_tiers(nodes, data_dir=None):
+    """节点池三档数字：总池 / 住宅预判定 / 当前可用。
+
+    总池 = 历史积累端点（种子池，失效降级不删，口径真实可查）；
+    当前可用 = 本机真实隧道验证通过。两者不混口径。"""
+    live_countries = {n.get("country") or n.get("country_code")
+                      for n in nodes
+                      if n.get("country") or n.get("country_code")}
+    residential = sum(1 for n in nodes
+                      if str(n.get("ip_type", "")).lower() in
+                      ("residential", "住宅", "mobile", "移动"))
+    available = sum(1 for n in nodes
+                    if n.get("probe_status") == "available")
+    seed_stats = _seed_stats(data_dir) if data_dir else None
+    if seed_stats:
+        return {"total": seed_stats["total"],
+                "servers": seed_stats["servers"],
+                "countries": seed_stats["countries"],
+                "residential_classified":
+                    seed_stats["residential_classified"],
+                "verified_residential": residential,
+                "available": available,
+                "seen_last_24h": seed_stats["seen_last_24h"],
+                "live_total": len(nodes)}
+    return {"total": len(nodes), "servers": len(nodes),
+            "countries": len(live_countries),
+            "residential_classified": residential,
+            "verified_residential": residential, "available": available,
+            "seen_last_24h": len(nodes), "live_total": len(nodes)}
+
+
+def _node_score(n, active_country="", active_isp="", preferred_region=""):
+    score = 0
+    # 优选国（默认服务器所在国）同国优先，权重最高：替补不是故意
+    # 不同国别，本国无合格节点才邻国兜底并打「国家不同」标签。
+    code = str(n.get("country_short") or "").upper()
+    if preferred_region and code == preferred_region:
+        score += 200
+    if n.get("probe_status") == "available":
+        score += 100
+    if str(n.get("ip_type", "")).lower() in ("residential", "住宅"):
+        score += 50
+    lat = n.get("latency_ms") or n.get("ping_ms") or 9999
+    try:
+        score += max(0, 40 - int(lat) // 10)
+    except Exception:
+        pass
+    if active_country and code == str(active_country).upper():
+        score += 30
+    if active_isp and n.get("isp") == active_isp:
+        score += 20
+    return score
+
+
+def purity(info):
+    """IP 纯净度（本机评估）0-100，口径透明、扣分项可展开。
+
+    基于已有 IP 富集字段（ip_type / is_proxy / is_hosting / is_mobile /
+    ASN / 置信度）自研加权，不抓第三方纯净度站数据、不冒充其分数。
+    无富集结果时返回未测（score=None），绝不编造。
+    只对出口/阵容/可用节点计算，富集本身有缓存与限速，不测全池。"""
+    info = info or {}
+    ip_type = str(info.get("ip_type") or "").lower()
+    is_proxy = info.get("is_proxy")
+    is_hosting = info.get("is_hosting")
+    is_mobile = info.get("is_mobile")
+    if not ip_type and is_proxy is None and is_hosting is None \
+            and is_mobile is None:
+        return {"score": None, "level": "未测", "parts": [],
+                "note": "尚无 IP 富集结果，未测不编造"}
+    score = 100
+    parts = []
+
+    def add(label, delta, note=""):
+        nonlocal score
+        score += delta
+        parts.append({"label": label, "delta": delta, "note": note})
+
+    if is_hosting or ip_type in ("hosting", "datacenter", "机房"):
+        add("机房 IP", -45, "hosting 标记，平台风控最敏感")
+    elif ip_type in ("residential", "住宅"):
+        add("住宅宽带", 0, "家庭宽带 ASN，非机房段")
+    if is_proxy or ip_type in ("proxy", "代理"):
+        add("代理标记", -35, "公开代理/VPN 标记命中")
+    else:
+        add("无代理标记", 0, "proxy 标记未命中")
+    if is_mobile or ip_type in ("mobile", "移动"):
+        add("移动网络", -10, "移动网多为 CGNAT 共享出口")
+    if ip_type in ("unknown", "未知", ""):
+        add("类型未确认", -15, "住宅/机房未能确认")
+    conf = str(info.get("ip_type_confidence") or "").lower()
+    if conf == "low":
+        add("判定置信度低", -10, "多源结果不一致或数据不足")
+    elif conf == "medium":
+        add("判定置信度中", -5, "单一来源或 ASN 类别推断")
+    asn = str(info.get("asn") or "").strip()
+    if asn:
+        add("ASN 明确", 0, asn[:48])
+    else:
+        add("ASN 缺失", -5, "归属网络不明")
+    score = max(0, min(100, score))
+    level = ("极纯净" if score >= 85 else "纯净" if score >= 70
+             else "一般" if score >= 50 else "风险")
+    return {"score": score, "level": level, "parts": parts,
+            "note": "纯净度（本机评估）：基于住宅/机房、代理标记、"
+                    "移动网络、ASN 与判定置信度加权，非第三方分数"}
+
+
+def standby(nodes, state, blacklist=(), preferred_region=""):
+    """首发阵容：首发 + 替补 + 预备队，异国打标签。
+
+    组队以优选国（默认服务器所在国）为准同国优先，不跟随首发国别
+    漂移；country_diff = 与优选国不同（无优选时与首发不同）。"""
+    preferred_region = str(preferred_region or "").strip().upper()
+    active_id = state.get("active_openvpn_node_id") or ""
+    active = next((n for n in nodes if n.get("id") == active_id), None)
+    ac = str((active or {}).get("country_short") or "").upper()
+    ai = (active or {}).get("isp") or ""
+    ref = preferred_region or ac
+    blocked = {str(c).upper() for c in blacklist}
+    ranked = sorted((n for n in nodes if n.get("id") != active_id
+                     and str(n.get("country_short") or "").upper() not in blocked),
+                    key=lambda n: _node_score(n, ac, ai, preferred_region),
+                    reverse=True)
+
+    def brief(n, tier):
+        if not n:
+            return None
+        country = n.get("country") or n.get("country_code") or ""
+        return {"tier": tier, "id": n.get("id", ""),
+                "country": n.get("country_long") or n.get("country") or country,
+                "country_code": str(n.get("country_short") or "").upper(),
+                "ip": n.get("ip") or n.get("remote_host") or "",
+                "isp": n.get("isp", ""),
+                "ip_type": n.get("ip_type", ""),
+                "latency_ms": n.get("latency_ms") or n.get("ping_ms"),
+                "availability": n.get("availability", ""),
+                "country_diff": bool(ref and str(n.get("country_short") or "").upper()
+                                     and str(n.get("country_short") or "").upper() != ref),
+                "probe_status": n.get("probe_status", ""),
+                "purity": purity(n),
+                "speed": speed_tier(n)}
+
+    return {"main": brief(active, "首发"),
+            "cold": brief(ranked[0] if ranked else None, "替补"),
+            "pre_cold": [brief(n, "预备队") for n in ranked[1:6]]}
+
+
+MANUAL_PROTOCOLS = {"openvpn", "ssl-vpn", "sstp", "l2tp-ipsec"}
+
+
+def manual_nodes(data_dir: Path):
+    return load_settings(data_dir).get("manual_nodes", [])
+
+
+def add_manual_node(data_dir: Path, payload: dict):
+    proto = str(payload.get("proto") or "openvpn").strip().lower()
+    host = str(payload.get("host") or "").strip()[:253]
+    if proto not in MANUAL_PROTOCOLS:
+        raise ValueError("协议不支持")
+    if not host or not re.fullmatch(r"[A-Za-z0-9._:\[\]-]+", host):
+        raise ValueError("域名或 IP 无效")
+    port = int(payload.get("port") or 1194)
+    if not (1 <= port <= 65535):
+        raise ValueError("端口范围 1-65535")
+    code = str(payload.get("country_code") or "").strip().upper()
+    if not re.fullmatch(r"[A-Z]{2}", code):
+        code = ""
+    s = load_settings(data_dir)
+    nodes = s.setdefault("manual_nodes", [])
+    node = {"id": "manual_" + secrets.token_hex(4), "proto": proto,
+            "host": host, "port": port, "country_code": code,
+            "remark": str(payload.get("remark") or "")[:64],
+            "probe_status": "not_checked", "added_at": int(time.time())}
+    nodes.append(node)
+    s["manual_nodes"] = nodes[-64:]  # 上限，防膨胀
+    save_settings(data_dir, s)
+    return node
+
+
+def delete_manual_node(data_dir: Path, node_id: str):
+    s = load_settings(data_dir)
+    s["manual_nodes"] = [n for n in s.get("manual_nodes", [])
+                         if n.get("id") != node_id]
+    save_settings(data_dir, s)
+    return s["manual_nodes"]
+
+
+def speed_tier(node):
+    """速度三档：实测(<24h) / 旧值(>=24h) / 公布(VPNGate 标称)。"""
+    measured = node.get("measured_speed_mbps")
+    if measured:
+        age_h = max(0.0, (time.time() - float(node.get("measured_at") or 0)) / 3600)
+        tier = "实测" if age_h < 24 else "旧值"
+        return {"mbps": round(float(measured), 1), "tier": tier,
+                "age_hours": round(age_h, 1)}
+    declared = float(node.get("speed") or 0) / 1e6
+    if declared > 0:
+        return {"mbps": round(declared, 1), "tier": "公布", "age_hours": None}
+    return {"mbps": None, "tier": "未测", "age_hours": None}
+
+
+AVAIL_NAME = "laobing_availability.json"
+_avail_last = {}
+
+
+def _load_avail(data_dir: Path):
+    f = data_dir / AVAIL_NAME
+    try:
+        return json.loads(f.read_text()) if f.exists() else {}
+    except Exception:
+        return {}
+
+
+def record_availability(data_dir: Path, code: str, ok: bool, hour=None):
+    """按节点当地小时记录通过样本（同国同小时去重，保留聚合计数）。"""
+    code = str(code or "").strip().upper()
+    if not re.fullmatch(r"[A-Z]{2}", code):
+        return
+    hour = time.localtime().tm_hour if hour is None else int(hour) % 24
+    key = (code, time.strftime("%Y%m%d"), hour)
+    if _avail_last.get(code) == key:
+        return
+    _avail_last[code] = key
+    with _lock:
+        data = _load_avail(data_dir)
+        e = data.setdefault(code, {"pass": [0] * 24, "total": [0] * 24,
+                                   "days": []})
+        e["total"][hour] += 1
+        if ok:
+            e["pass"][hour] += 1
+        day = time.strftime("%Y-%m-%d")
+        if day not in e["days"]:
+            e["days"] = (e["days"] + [day])[-14:]
+        # 只保留最近有样本的 80 国，控体积/内存
+        if len(data) > 80:
+            for k in list(data)[:len(data) - 80]:
+                data.pop(k, None)
+        data_dir.mkdir(parents=True, exist_ok=True)
+        (data_dir / AVAIL_NAME).write_text(json.dumps(data))
+
+
+def heatmap(data_dir: Path, code: str):
+    code = str(code or "").strip().upper()
+    e = _load_avail(data_dir).get(code) or {}
+    total = e.get("total") or [0] * 24
+    passed = e.get("pass") or [0] * 24
+    cells = [{"hour": h, "pass": passed[h], "total": total[h],
+              "rate": round(passed[h] / total[h], 2) if total[h] else None}
+             for h in range(24)]
+    samples = sum(total)
+    return {"country_code": code, "cells": cells, "samples": samples,
+            "days": len(e.get("days") or []),
+            "pass_rate": round(sum(passed) / samples, 2) if samples else None,
+            "note": "样本来自首发/替补/预备队/手动检测的隧道结论，端口通不算；未测时段为灰色。"}
+
+
+def status_payload(data_dir: Path, nodes, state):
+    s = load_settings(data_dir)
+    exit_info = state.get("exit_ip_info") or {}
+    residential = str(exit_info.get("ip_type", "")).lower() in (
+        "residential", "住宅", "mobile", "移动")
+    fallback_warn = bool(
+        s["proxy"].get("residential_fallback_warn")
+        and s["proxy"].get("ip_type_pref") == "residential"
+        and state.get("proxy_ok") and exit_info and not residential)
+    active = next((n for n in nodes
+                   if n.get("id") == state.get("active_openvpn_node_id")), None)
+    # 出口兜底：隧道已连但出口探针/富集未回时，用当前节点 IP+富集数据
+    # 显示并标注来源，绝不出现「已连接却显示未连接」。
+    proxy_ip = str(state.get("proxy_ip") or "").strip()
+    if proxy_ip == "-":
+        proxy_ip = ""
+    connected = bool(state.get("proxy_ok") or state.get("tunnel_ready")
+                     or (active and proxy_ip))
+    verified = bool(state.get("proxy_ok") and proxy_ip)
+    exit_ip = proxy_ip or ((active or {}).get("ip", "") if connected else "")
+    # exit_ip_info 实际字段为 location="Japan · Nara · Nara-shi"、owner=ISP，
+    # 与旧 country/city/isp 并存兼容。
+    loc_parts = [p.strip() for p in
+                 str(exit_info.get("location") or "").split("·") if p.strip()]
+    # 节点 country 为中文名（日本），location 为英文（Japan），优先中文
+    exit_country = ((active or {}).get("country")
+                    or exit_info.get("country")
+                    or (loc_parts[0] if loc_parts else ""))
+    exit_city = (exit_info.get("city")
+                 or (loc_parts[-1] if len(loc_parts) > 1 else ""))
+    exit_isp = (exit_info.get("isp") or exit_info.get("owner")
+                or (active or {}).get("isp", ""))
+    exit_type = (exit_info.get("ip_type")
+                 or (active or {}).get("ip_type", ""))
+    web_ms = state.get("proxy_latency_ms") or None
+    exit_code = str(exit_info.get("country_code")
+                    or exit_info.get("geo_country_short")
+                    or (active or {}).get("country_short") or "").upper()
+    if exit_code:
+        record_availability(data_dir, exit_code, bool(state.get("proxy_ok")))
+    countries = {}
+    for n in nodes:
+        code = str(n.get("country_short") or "").upper()
+        if re.fullmatch(r"[A-Z]{2}", code):
+            e = countries.setdefault(code, {"code": code,
+                                            "name": n.get("country") or code,
+                                            "count": 0})
+            e["count"] += 1
+    return {
+        "brand": "云上老兵 · 家宽版",
+        "countries": sorted(countries.values(), key=lambda x: -x["count"]),
+        "manual_nodes": s.get("manual_nodes", []),
+        "kill_switch": True,
+        "fallback_warning": fallback_warn,
+        "exit": {"ip": exit_ip,
+                 "country": exit_country,
+                 "country_code": exit_code,
+                 "city": exit_city,
+                 "isp": exit_isp,
+                 "ip_type": exit_type,
+                 "latency_ms": web_ms,
+                 # 延时三分离：网页=经代理打开网页总耗时；隧道=隧道内建连往返；
+                 # 端口=服务器到节点端口往返。三者口径不同，不可混比。
+                 "latencies": {
+                     "web_ms": web_ms,
+                     "tunnel_ms": state.get("tunnel_latency_ms") or None,
+                     "port_ms": (active or {}).get("latency_ms") or None},
+                 "speed": speed_tier(active or {}),
+                 "purity": purity(exit_info or active or {}),
+                 "ok": verified,
+                 "connected": connected,
+                 # verified=出口探针实测；node=节点 IP 兜底，出口检测中
+                 "source": "verified" if verified else
+                           ("node" if exit_ip else "")},
+        # 服务器本身信息（状态条右侧），与上方家宽出口不是一回事
+        "server": server_info(data_dir, s.get("host", "")),
+        "pool": pool_tiers(nodes, data_dir),
+        "standby": standby(nodes, state, s["proxy"].get("country_blacklist", []),
+                           s["proxy"].get("preferred_region", "")),
+        "system": system_status(),
+        "protocols": [{"key": k, "name": name, "exit": s["exits"][k],
+                       "port": s["ports"][k], "enabled": s["enabled"][k],
+                       "node_name": sg.node_name(k, s)}
+                      for k, name, _, _ in sg.PROTOCOLS],
+        "proxy_settings": {**s["proxy"],
+                           "socks_password_set": bool(s["proxy"].get("socks_password"))},
+        "subscription_base64": sg.subscription_base64(s),
+        "subscription_path": f"/s/{s['subscription_token']}",
+    }
+
+
+def rotate_subscription_token(data_dir: Path):
+    """重置订阅短链 token，旧链接立即失效。"""
+    s = load_settings(data_dir)
+    s["subscription_token"] = secrets.token_hex(16)
+    save_settings(data_dir, s)
+    return s["subscription_token"]
+
+
+def qr_svg(text):
+    import io
+    import segno
+    buf = io.BytesIO()
+    segno.make(text, error="m").save(buf, kind="svg", scale=4, border=1,
+                                     dark="#0b2545")
+    return buf.getvalue().decode()

@@ -1,0 +1,12 @@
+云上老兵 · 家宽版
+基于开源上游 OpenMili/aimili-vpngate 二次开发（GPL-3.0，见 LICENSE）。
+上游项目：https://github.com/OpenMili/aimili-vpngate
+新增功能层（laobing_features.py / laobing_singbox.py / laobing_seed.py）
+为独立实现，同以 GPL-3.0 发布。
+二维码组件 segno 为 BSD 许可证，见 SEGNO_LICENSE。
+国旗图标 laobing_flags.svg 源自 lipis/flag-icons（MIT License，
+Copyright (c) 2013 Panayiotis Lipiridis），本地打包、离线可用。
+种子节点池元数据部分源自公开镜像项目 GeorgeXie2333/vpngate-list-mirror
+（MIT License，https://github.com/GeorgeXie2333/vpngate-list-mirror），
+其数据为 VPNGate 官方公开列表（www.vpngate.net/api/iphone/）的
+历史镜像积累；本项目仅导入端点元数据并注明出处。
