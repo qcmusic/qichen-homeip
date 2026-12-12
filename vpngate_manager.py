@@ -3762,6 +3762,9 @@ INDEX_HTML = r"""<!doctype html>
     .lb-strip-server{margin-left:auto;text-align:right;line-height:1.35;
       border-left:1px solid rgba(255,255,255,.35);padding-left:16px}
     .lb-strip-server small{display:block;opacity:.92;font-size:12.5px}
+    .lb-eye{background:transparent!important;border:none!important;color:#fff!important;cursor:pointer;padding:2px 4px!important;vertical-align:middle;opacity:.85}
+    .lb-eye:hover{opacity:1}
+    .lb-eye svg{width:18px;height:18px;vertical-align:-3px}
     @media (max-width:760px){.lb-strip-server{margin-left:0;text-align:left;
       border-left:none;padding-left:0}}
     .lb-tabs{display:flex;gap:6px;overflow-x:auto;padding:12px 2px 0;
@@ -4095,7 +4098,7 @@ INDEX_HTML = r"""<!doctype html>
       <div class="version-current"><strong id="current_version_label">云上老兵 · 家宽版</strong><div id="deployment_mode_label" class="version-current-meta"></div></div>
       <button id="check_update_btn" type="button" onclick="checkForUpdate(event)">检测更新</button>
       <div id="update_check_status" class="update-check-status" role="status" hidden></div>
-      <p style="font-size:13px;opacity:.8">基于开源上游 OpenMili/aimili-vpngate（GPL-3.0）二次开发，保留署名与许可证。更新源待仓库发布后启用。</p>
+      <p style="font-size:13px;opacity:.8">基于开源上游 OpenMili/aimili-vpngate（GPL-3.0）二次开发，保留署名与许可证。仓库：<a href="https://github.com/zjh012600/laobing-homeip" target="_blank" rel="noopener">github.com/zjh012600/laobing-homeip</a>。</p>
     </div>
   </div>
 
@@ -4363,6 +4366,17 @@ function lbPurityCard(p){if(!p||p.score==null)return '<div style="margin-top:8px
   const color=p.score>=70?"#1b7a43":p.score>=50?"#d97706":"#c62828";
   const parts=(p.parts||[]).map(x=>`<li>${x.label} ${x.delta?('<b style="color:#c62828">'+x.delta+'</b>'):'<b style="color:#1b7a43">✓</b>'}${x.note?' · '+x.note:''}</li>`).join('');
   return `<div style="margin-top:8px;border-top:1px dashed #b6d4f5;padding-top:8px">纯净度（本机评估）<br><span class="lb-purity-big" style="color:${color}">${p.score}</span> <span class="lb-purity ${lbPurityCls(p.score)}">${p.level}</span><details><summary style="cursor:pointer;color:#0b5ed7">构成明细（扣分项）</summary><ul class="lb-purity-parts">${parts}</ul><small>${p.note||''}</small></details></div>`;}
+
+function lbMaskOn(){try{return localStorage.getItem('lb_mask_ip')==='1';}catch(e){return false;}}
+function lbMaskIp(ip){if(!ip)return ip; if(!lbMaskOn())return ip;
+  const m=String(ip).match(/^(\d+)\.(\d+)\.\d+\.\d+$/); if(m)return m[1]+'.'+m[2]+'.*.*';
+  if(String(ip).includes(':'))return String(ip).split(':').slice(0,2).join(':')+':*';
+  return ip;}
+function lbEyeBtn(){const on=lbMaskOn();
+  const eye='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12z"/><circle cx="12" cy="12" r="3"/></svg>';
+  const off='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 3l18 18"/><path d="M10.6 5.1A9.8 9.8 0 0 1 12 5c7 0 11 7 11 7a17 17 0 0 1-3.2 3.7M6.6 6.9A16.6 16.6 0 0 0 1 12s4 7 11 7c1.5 0 2.9-.3 4.1-.8"/></svg>';
+  return `<button type="button" class="lb-eye" title="${on?'显示完整 IP':'打码 IP（录屏/截图用）'}" aria-label="IP 打码开关" onclick="lbToggleMask()">${on?off:eye}</button>`;}
+function lbToggleMask(){try{localStorage.setItem('lb_mask_ip',lbMaskOn()?'0':'1');}catch(e){} lbLoad();}
 let lbSubUrlCache='';
 async function lbLoad(poll){
   const r = await fetch('api/laobing/status'); if(!r.ok) return;
@@ -4371,7 +4385,7 @@ async function lbLoad(poll){
   if(d.fallback_warning){ warn.style.display='block'; warn.textContent='告警：当前出口不是住宅 IP，已按你的设置明示——家宽组不会静默回落，请检查节点或切换替补节点。'; } else warn.style.display='none';
   const card=(t,b)=>`<div style="background:#f2f8ff;border:1px solid #c9def5;border-radius:10px;padding:12px"><b>${t}</b><div style="margin-top:6px;line-height:1.7">${b}</div></div>`;
   document.getElementById('lb_strip_exit').innerHTML =
-    lbFlag(d.exit.country_code)+' '+(d.exit.ip||'未连接')+' '+(d.exit.country||'')+' '+(d.exit.city||'');
+    lbFlag(d.exit.country_code)+' '+(d.exit.ip?lbMaskIp(d.exit.ip):'未连接')+' '+(d.exit.country||'')+' '+(d.exit.city||'')+lbEyeBtn();
   document.getElementById('lb_strip_type').innerHTML =
     (d.exit.ok?(d.exit.ip_type==='hosting'?'<span class="lb-badge lb-red">机房出口</span>':'<span class="lb-badge lb-green">住宅出口</span>')
       :(d.exit.connected?'<span class="lb-badge lb-yellow">已连接 · 出口检测中</span>':'<span class="lb-badge lb-red">未连接</span>'))
@@ -4386,14 +4400,14 @@ async function lbLoad(poll){
     ?' <span class="lb-badge lb-red">机房</span>'
     :' <span class="lb-badge lb-green">住宅</span>');
   document.getElementById('lb_strip_server').innerHTML =
-    '当前服务器 <b>'+(sv.ip||'检测中…')+'</b>'
+    '当前服务器 <b>'+(sv.ip?lbMaskIp(sv.ip):'检测中…')+'</b>'+lbEyeBtn()
     +((svPlace||sv.isp||sv.org)?'<small>'+lbFlag(sv.country_code)+' '+svPlace
       +' '+((sv.org||sv.isp||'').replace(/\s+/g,' '))+svKind+'</small>':'');
   document.getElementById('lb_cards').innerHTML =
-    card('出口状态', `${lbFlag(d.exit.country_code,true)}IP ${d.exit.ip||'—'}${d.exit.source==='node'?' <small>（节点 IP，出口检测中）</small>':''}<br>${d.exit.country||''} ${d.exit.city||''} ${d.exit.isp||''}<br>类型 ${lbIpTypeBadge(d.exit.ip_type)} · ${lbSpeed(d.exit.speed)}<br><small>延时三分离：网页 ${d.exit.latencies.web_ms??'—'} ms（经代理开网页）· 隧道 ${d.exit.latencies.tunnel_ms??'—'} ms（隧道内建连）· 端口 ${d.exit.latencies.port_ms??'—'} ms（到节点端口），口径不同不可混比</small>${lbPurityCard(d.exit.purity)}<button type="button" onclick="lbHeat('${d.exit.country_code}','${d.exit.country||''}')">当地时段可用性</button>`) +
+    card('出口状态', `${lbFlag(d.exit.country_code,true)}IP ${d.exit.ip?lbMaskIp(d.exit.ip):'—'}${d.exit.source==='node'?' <small>（节点 IP，出口检测中）</small>':''}<br>${d.exit.country||''} ${d.exit.city||''} ${d.exit.isp||''}<br>类型 ${lbIpTypeBadge(d.exit.ip_type)} · ${lbSpeed(d.exit.speed)}<br><small>延时三分离：网页 ${d.exit.latencies.web_ms??'—'} ms（经代理开网页）· 隧道 ${d.exit.latencies.tunnel_ms??'—'} ms（隧道内建连）· 端口 ${d.exit.latencies.port_ms??'—'} ms（到节点端口），口径不同不可混比</small>${lbPurityCard(d.exit.purity)}<button type="button" onclick="lbHeat('${d.exit.country_code}','${d.exit.country||''}')">当地时段可用性</button>`) +
     card('Kill-Switch 防泄漏', d.kill_switch ? '<span class="lb-badge lb-green">已启用</span> 家宽组断线即断，绝不回落机房 IP' : '<span class="lb-badge lb-red">未启用</span>') +
     card('全球节点池', `<span style="font-size:34px;font-weight:800;color:#0d47a1;line-height:1.1">${d.pool.total.toLocaleString()}</span> <b>历史积累端点</b> · ${d.pool.servers.toLocaleString()} 台服务器 · ${d.pool.countries} 国<br>住宅预判定 ${d.pool.residential_classified.toLocaleString()} · 近 24 小时见过 ${d.pool.seen_last_24h.toLocaleString()}<br>当前可用 <b style="color:#2e7d32">${d.pool.available}</b>（本机隧道实测）<br><small>总池为 VPNGate 公开列表历史积累，失效端点降级保留、持续复检；真正连接前都会先验证。</small>`) +
-    card('首发阵容速览', (d.standby.main?lbFlag(d.standby.main.country_code)+'首发 '+(d.standby.main.country||'')+' '+(d.standby.main.ip||''):'<span style="color:#c62828">首发未连接，替补已待命</span>')
+    card('首发阵容速览', (d.standby.main?lbFlag(d.standby.main.country_code)+'首发 '+(d.standby.main.country||'')+' '+(d.standby.main.ip?lbMaskIp(d.standby.main.ip):''):'<span style="color:#c62828">首发未连接，替补已待命</span>')
       +'<br><button type="button" onclick="lbSwitchTab(\'lineup\')">看首发阵容</button> '
       +'<button type="button" onclick="lbSwitchTab(\'subscribe\')">拿订阅</button>');
   document.getElementById('lb_sys_cards').innerHTML =
@@ -4407,7 +4421,7 @@ async function lbLoad(poll){
   if(sb.cold) rows.push(['替补 · 可秒上场',sb.cold]);
   (sb.pre_cold||[]).forEach((n,i)=>rows.push([`预备队 ${i+1}`,n]));
   document.getElementById('lb_standby').innerHTML = rows.map(([t,n])=> n ?
-    `<div class="lb-standby-row"><span class="lb-badge ${t==='首发'?'lb-green':'lb-yellow'}">${t}${n.country_diff?' · 国家不同':''}</span>${lbFlag(n.country_code)}<span class="lb-sb-country">${n.country||''}</span><span class="lb-sb-ip">${n.ip||''}</span><span>${lbIpTypeBadge(n.ip_type)}<br>${lbPurityBadge(n.purity)}</span><span class="lb-sb-speed">${lbSpeed(n.speed)}</span><span class="lb-sb-avail">${n.availability||''}</span>${t==='首发'?'<button type="button" disabled>当前</button>':`<button type="button" ${n.probe_status==='available'?'':'disabled title="节点尚未验证可用"'} onclick="connectNode('${n.id}')">切换</button>`}<button type="button" onclick="lbHeat('${n.country_code}','${n.country||''}')">时段</button></div>`
+    `<div class="lb-standby-row"><span class="lb-badge ${t==='首发'?'lb-green':'lb-yellow'}">${t}${n.country_diff?' · 国家不同':''}</span>${lbFlag(n.country_code)}<span class="lb-sb-country">${n.country||''}</span><span class="lb-sb-ip">${n.ip?lbMaskIp(n.ip):''}</span><span>${lbIpTypeBadge(n.ip_type)}<br>${lbPurityBadge(n.purity)}</span><span class="lb-sb-speed">${lbSpeed(n.speed)}</span><span class="lb-sb-avail">${n.availability||''}</span>${t==='首发'?'<button type="button" disabled>当前</button>':`<button type="button" ${n.probe_status==='available'?'':'disabled title="节点尚未验证可用"'} onclick="connectNode('${n.id}')">切换</button>`}<button type="button" onclick="lbHeat('${n.country_code}','${n.country||''}')">时段</button></div>`
     : `<div class="lb-standby-row"><span class="lb-badge lb-red">首发 · 未连接</span>${lbFlag('')}<span class="lb-sb-country">—</span><span class="lb-sb-ip" style="color:#c62828">尚未连上隧道，替补已待命</span><span>${lbIpTypeBadge('')}<br>${lbPurityBadge(null)}</span><span class="lb-sb-speed">—</span><span class="lb-sb-avail"></span><button type="button" disabled>切换</button><button type="button" disabled>时段</button></div>`).join('')
     + ((sb.cold||(sb.pre_cold||[]).length) ? '' : '<div>暂无替补/预备队节点（节点池验证后自动排队）</div>');
   if(typeof renderList==='function') renderList();
@@ -4869,7 +4883,7 @@ function getFilteredNodes() {
 
 function nodeAddress(node) {
   const host = node.ip || node.remote_host;
-  return host ? formatUrlHost(host) + (node.remote_port ? ":" + node.remote_port : "") : "—";
+  const h=(typeof lbMaskIp==="function")?lbMaskIp(host):host; return host ? formatUrlHost(h) + (node.remote_port ? ":" + node.remote_port : "") : "—";
 }
 
 function setText(element, text) {
@@ -4886,7 +4900,7 @@ function renderConnection(activeNode) {
     if (state.proxy_ip && state.proxy_ip !== "-") {
       const report = state.exit_ip_info?.ip === state.proxy_ip ? state.exit_ip_info : null;
       const info = report ? [report.owner, report.asn, ipTypeLabel(report)].filter(Boolean) : [];
-      note = ["实际出口 IP " + state.proxy_ip, ...info].join(" · ");
+      note = ["实际出口 IP " + (typeof lbMaskIp==="function"?lbMaskIp(state.proxy_ip):state.proxy_ip), ...info].join(" · ");
     }
   } else if (state.active_openvpn_node_id && state.proxy_ok === false) {
     title = "出口异常"; tone = "error"; note = state.proxy_error || "可在管理中的网关自检查看连通性。";
