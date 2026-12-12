@@ -6407,6 +6407,11 @@ class Handler(BaseHTTPRequestHandler):
     # 本类所有响应均带 Content-Length（send_bytes/send_json/登录/登出/
     # validate_path 的 302/404），与 keep-alive 配套。
     protocol_version = "HTTP/1.1"
+    _body_consumed = False
+
+    def handle_one_request(self) -> None:
+        self._body_consumed = False
+        super().handle_one_request()
 
     def uses_https(self) -> bool:
         if not UI_TRUST_LOOPBACK_PROXY:
@@ -6490,6 +6495,9 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Location", f"/{secret_path}/")
             self.send_header("Content-Length", "0")
             self.send_header("Cache-Control", "no-store")
+            if parse_int(self.headers.get("Content-Length")) > 0:
+                self.send_header("Connection", "close")
+                self.close_connection = True
             self.end_headers()
             return ""
         prefix = f"/{secret_path}/"
@@ -6524,6 +6532,11 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        # keep-alive 下早期拒绝（来源不匹配/未授权等）若未读请求体，
+        # 残留字节会被当成下一请求解析；未消费 body 时明确关连接。
+        if not self._body_consumed and parse_int(self.headers.get("Content-Length")) > 0:
+            self.send_header("Connection", "close")
+            self.close_connection = True
         self.end_headers()
         self.wfile.write(body)
 
@@ -6536,7 +6549,9 @@ class Handler(BaseHTTPRequestHandler):
             raise ValueError("Content-Length 无效")
         if length > max_bytes:
             raise ValueError(f"请求体过大，最大允许 {max_bytes} 字节")
-        return self.rfile.read(length) if length > 0 else b""
+        body = self.rfile.read(length) if length > 0 else b""
+        self._body_consumed = True
+        return body
 
     def read_json_body(self, max_bytes: int = 65536) -> dict[str, Any]:
         if self.headers.get("Content-Length", "0") != "0" and self.headers.get_content_type() != "application/json":
