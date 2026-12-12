@@ -15,7 +15,8 @@ bash <(curl -Ls https://raw.githubusercontent.com/zjh012600/laobing-homeip/main/
 支持 Ubuntu/Debian、amd64/arm64。安装时问一句域名（回车跳过），
 装完打印面板 HTTPS 地址（随机路径）与随机账号密码（只显示一次）。
 云厂商安全列表需放行 TCP 80/8443/21001/21002/21005/21006、
-UDP 21003/21004/21006。
+UDP 21003/21004。（SOCKS5 的 21006 只监听 TCP，UDP 通过
+SOCKS5 UDP ASSOCIATE 复用，无需为它单独放行 UDP 端口。）
 
 ## 卖点（实测）
 
@@ -101,7 +102,12 @@ UDP 21003/21004/21006。
   凭据用标准 base64，`+/=` 出现在 userinfo 里会被部分客户端 URI
   解析改写，解析出的账号密码与入站对不上。更新到最新版重跑安装
   命令（安装器会自检 21006 入站账号密码），再在客户端删旧节点组
-  重新导入订阅，不要只更新旧组。
+  重新导入订阅，不要只更新旧组。另注意：SOCKS5(21006) 只监听
+  TCP 是正常的，UDP 通过 SOCKS5 UDP ASSOCIATE 复用，
+  `ss -lnup | grep 21006` 查不到 UDP 监听不代表没开，也无需为
+  21006 单独放行 UDP 端口；但 UDP ASSOCIATE 的动态中继端口可能
+  被云防火墙拦下，外部客户端 SOCKS5 UDP 不通多半是这个固有限制，
+  TCP 不受影响。
 - **正常浏览器登录空转、无痕模式正常**：旧系统在同域名留下的
   `session` cookie（Path=/）与新面板随机路径 cookie 同名冲突，或浏览器
   缓存了旧版登录页 JS。最新版登录页会自动清旧 cookie、HTML 强制

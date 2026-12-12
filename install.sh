@@ -337,7 +337,7 @@ fi
 
 # ---------- 8. 防火墙：只开需要的端口，绝不 flush ----------
 PORTS_TCP="80 $PANEL_PORT 21001 21002 21005 21006"  # 80=ACME证书验证/续期
-PORTS_UDP="21003 21004 21006"
+PORTS_UDP="21003 21004"  # SOCKS5(21006) 只监听 TCP，UDP 走 UDP ASSOCIATE，不单独放行
 if [ "$DRY_RUN" = "1" ]; then
   say "(dry-run) 将放行 TCP $PORTS_TCP / UDP $PORTS_UDP（不 flush 现有规则）"
 elif command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q "Status: active"; then
@@ -429,4 +429,5 @@ case "$CERT_RESULT" in
   *) warn "证书：自签（浏览器提示不安全点继续；放行80后重跑可换正规证书）" ;;
 esac
 warn "云厂商控制台安全列表记得放行 TCP $PORTS_TCP / UDP $PORTS_UDP"
+say "说明：SOCKS5(21006) 只监听 TCP 是正常的；UDP 通过 SOCKS5 UDP ASSOCIATE 复用，ss -lnup 查不到 UDP 监听不代表没开，无需为 21006 单独放行 UDP 端口。"
 [ "$DRY_RUN" = "1" ] && say "dry-run 结束：未改系统服务/防火墙，产物在 $HOME_DIR"
