@@ -2834,6 +2834,7 @@ LOGIN_HTML = r"""<!DOCTYPE html>
     .lb-heat{display:grid;grid-template-columns:repeat(12,1fr);gap:4px;margin:10px 0}
     .lb-heat div{height:34px;border-radius:6px;text-align:center;font-size:11px;
       line-height:34px;color:#10243e;border:1px solid #c9def5}
+    .node-table .active-row{background:#e6f4ea!important}
     .lb-tier{font-size:11px;padding:1px 7px;border-radius:99px;color:#fff;font-weight:700}
     .lb-tier-measured{background:#1b7a43}.lb-tier-declared{background:#0b5ed7}
     .lb-tier-stale{background:#d97706}
@@ -3831,6 +3832,102 @@ INDEX_HTML = r"""<!doctype html>
       .lb-proto-row{grid-template-columns:120px 1fr 88px}
       .lb-proto-meta{display:none}
     }
+    /* 手机端全响应式：窄屏不横向溢出，阵容/节点改卡片，触控区≥44px */
+    @media (max-width:760px){
+      html,body{max-width:100%;overflow-x:hidden}
+      *,*::before,*::after{box-sizing:border-box}
+      .topbar,main{max-width:100%;padding-inline:10px}
+      .topbar{height:auto;min-height:56px;gap:8px;padding-block:8px}
+      .brand{min-width:0;gap:7px}
+      .brand h1{font-size:17px;white-space:nowrap}
+      .brand span{white-space:nowrap;padding-left:8px;font-size:12px}
+      .dropdown{flex:0 0 auto}
+      #admin_btn{white-space:nowrap;min-height:44px;padding-inline:12px}
+      .dropdown-content{max-width:calc(100vw - 20px)}
+      main{padding-block:10px 28px}
+      .lb-status-strip{flex-direction:column;align-items:stretch;gap:7px;
+        padding:12px;font-size:13.5px;line-height:1.45;margin-top:10px}
+      .lb-status-strip .lb-strip-item{white-space:normal;overflow-wrap:anywhere;flex-wrap:wrap}
+      .lb-strip-server{margin-left:0;text-align:left;border-left:none;
+        border-top:1px solid rgba(255,255,255,.35);padding:8px 0 0;overflow-wrap:anywhere}
+      .lb-strip-server small{white-space:normal;overflow-wrap:anywhere}
+      .lb-eye{min-width:44px;min-height:44px}
+      .lb-tabs{max-width:100%;padding-top:10px;scroll-snap-type:x proximity}
+      .lb-tab{min-height:44px;scroll-snap-align:start}
+      .lb-tab-panel{padding:10px;border-radius:0 12px 12px 12px;max-width:100%}
+      #lb_cards,#lb_sys_cards{grid-template-columns:1fr!important}
+      #lb_cards button,#tab_system button{min-height:44px}
+      .connection{grid-template-columns:minmax(0,1fr) auto;padding:12px}
+      .connection-field{flex-wrap:wrap;min-width:0}
+      .connection-value{overflow-wrap:anywhere}
+      /* 首发阵容卡片式 */
+      .lb-standby-row{display:flex;flex-wrap:wrap;align-items:center;gap:7px 8px;
+        min-height:0;padding:12px;margin-bottom:10px;border:1px solid #c9def5;
+        border-radius:12px;background:#f7fbff}
+      .lb-standby-row>*{min-width:0}
+      .lb-standby-row>:nth-child(1){order:1}
+      .lb-standby-row>:nth-child(2){order:2}
+      .lb-standby-row>:nth-child(3){order:3;font-weight:700}
+      .lb-standby-row>:nth-child(6){order:4;display:block;margin-left:auto;text-align:right}
+      .lb-standby-row>:nth-child(4){order:5;flex:1 1 100%;font-size:15px;overflow-wrap:anywhere;white-space:normal}
+      .lb-standby-row>:nth-child(5){order:6;display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+      .lb-standby-row>:nth-child(5) br{display:none}
+      .lb-standby-row>:nth-child(7){order:7;display:block;text-align:left}
+      .lb-standby-row>:nth-child(8),.lb-standby-row>:nth-child(9){
+        order:8;flex:1 1 0;width:auto;min-height:44px}
+      /* 六协议 / 手动节点卡片式 */
+      .lb-proto-row,.lb-manual-row{display:flex;flex-wrap:wrap;align-items:center;
+        gap:7px 8px;padding:12px;margin-bottom:10px;border:1px solid #c9def5;
+        border-radius:12px;background:#f7fbff;min-height:0}
+      .lb-proto-meta{display:block;flex:1 1 100%;order:3;overflow-wrap:anywhere}
+      .lb-proto-row button{order:4;flex:1 1 100%;width:auto;min-height:44px}
+      .lb-manual-row .lb-sb-ip{flex:1 1 100%;overflow-wrap:anywhere;white-space:normal}
+      .lb-manual-row button{flex:1 1 0;width:auto;min-height:44px}
+      /* 节点池卡片化（表格行变卡） */
+      .node-head{padding:8px 2px}
+      .node-head button{min-height:44px}
+      .scan{padding:0 2px 10px}
+      .toolbar{grid-template-columns:1fr;padding:0 2px 12px}
+      .toolbar select,.toolbar button,.country-filter-button{width:100%;min-height:44px}
+      .country-filter{width:100%;flex:none}
+      .node-table,.node-table tbody,.node-table tr,.node-table td{display:block;width:auto}
+      .node-table colgroup,.node-table thead{display:none}
+      .node-table tr{border:1px solid #c9def5;border-radius:12px;background:#f7fbff;
+        padding:8px;margin-bottom:10px}
+      .node-table tr.active-row{background:#e6f4ea!important;border-color:#1b7a43}
+      .node-table td{border-top:none!important;padding:5px 6px!important;text-align:left!important}
+      .node-table .badge{min-width:0}
+      .node-table .switch-btn{width:100%;min-height:44px}
+      .node-address{white-space:normal;overflow-wrap:anywhere}
+      .pagination-container{flex-wrap:wrap;gap:8px;padding:8px 2px}
+      .page-buttons{flex-wrap:wrap}
+      .page-buttons button{min-height:44px}
+      /* 订阅：链接换行 + 大复制按钮 */
+      #lb_block_sub input,#lb_block_sub textarea{width:100%;max-width:100%;
+        box-sizing:border-box;overflow-wrap:anywhere}
+      #lb_block_sub label>span{flex-wrap:wrap}
+      #lb_block_sub label>span input{flex:1 1 100%!important;min-height:44px}
+      #lb_block_sub button{flex:1 1 auto;min-height:44px;padding-inline:16px}
+      #lb_qr svg{width:min(220px,72vw);height:auto}
+      /* 代理设置 / 手动添加：单列大触控 */
+      #lb_settings,#lb_manual{grid-template-columns:1fr!important}
+      #lb_settings label,#lb_manual label{display:block;min-width:0;line-height:1.5}
+      #lb_settings input,#lb_settings select,#lb_settings textarea,
+      #lb_manual input,#lb_manual select{width:100%;max-width:100%;min-height:44px;
+        box-sizing:border-box;margin-top:4px}
+      #lb_settings input[type="checkbox"]{width:22px;min-height:22px;vertical-align:-5px}
+      #lb_settings button,#lb_manual button{min-height:44px;margin-top:6px}
+      .lb-heat{grid-template-columns:repeat(6,1fr)}
+      .detail-list{grid-template-columns:1fr;gap:4px}
+      .modal{padding:10px!important}
+      .modal-content{width:100%!important;max-width:100%!important;padding:16px!important}
+      input,select,textarea{font-size:16px} /* 防 iOS 聚焦自动放大 */
+    }
+    @media (max-width:420px){
+      .brand span{display:none}
+      .brand h1{font-size:16px}
+      .lb-tab{padding:9px 12px!important}
+    }
   </style>
 </head>
 <body>
@@ -4300,6 +4397,9 @@ INDEX_HTML = r"""<!doctype html>
   window.lbSwitchTab=function(name){
     tabs.forEach(t=>t.setAttribute('aria-selected',String(t.dataset.tab===name)));
     tabs.forEach(t=>{document.getElementById('tab_'+t.dataset.tab).hidden=t.dataset.tab!==name;});
+    const act=tabs.find(t=>t.dataset.tab===name);
+    if(act){const bar=act.parentElement;
+      bar.scrollLeft=Math.max(0,act.offsetLeft-bar.clientWidth/2+act.clientWidth/2);}
     try{localStorage.setItem('lb_tab',name);}catch(e){}
   };
   tabs.forEach(t=>t.addEventListener('click',()=>lbSwitchTab(t.dataset.tab)));
