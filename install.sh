@@ -188,7 +188,12 @@ issue_acme() { # $1=标识(域名或IP) $2=档位 domain|ip
     say "(dry-run) acme.sh --issue --server letsencrypt -d $ident ${challenge[*]} ${extra[*]} --keylength ec-384"
     return 0
   fi
-  acme --issue --server letsencrypt -d "$ident" "${challenge[@]}" "${extra[@]}" --keylength ec-384 || return 1
+  # acme.sh 返回 2 = RENEW_SKIP（证书未到期跳过续期，重装同域名必现），
+  # 不是失败：已有证书照样 install-cert。误判失败会回退自签覆盖好证书，
+  # 订阅 pin/insecure 与服务端证书对不上，TLS 三协议全 -1。
+  acme --issue --server letsencrypt -d "$ident" "${challenge[@]}" "${extra[@]}" --keylength ec-384
+  _acme_rc=$?
+  if [ "$_acme_rc" != "0" ] && [ "$_acme_rc" != "2" ]; then return 1; fi
   acme --install-cert -d "$ident" --ecc --fullchain-file "$CERT" --key-file "$KEY" \
     --reloadcmd "systemctl restart laobing-tls laobing-singbox 2>/dev/null || true" || return 1
   chmod 600 "$KEY"
@@ -322,7 +327,11 @@ if [ "$DRY_RUN" = "1" ]; then
   say "(dry-run) systemd 单元已生成到 $UNIT_DIR，未注册"
 else
   systemctl daemon-reload
-  systemctl enable --now laobing-panel laobing-tls laobing-singbox
+  systemctl enable laobing-panel laobing-tls laobing-singbox
+  # 必须 restart 不能只 enable --now：重装时服务已在跑，--now 不重启，
+  # sing-box 还 presenting 旧证书/旧配置，订阅却按新证书生成，
+  # Hy2/TUIC/AnyTLS 三协议 TLS 校验全失败（延迟全 -1）。
+  systemctl restart laobing-panel laobing-singbox laobing-tls
   [ "$ACME_OK" = "1" ] && systemctl enable --now laobing-cert-renew.timer || true
 fi
 
@@ -385,7 +394,7 @@ if b.get("seed"):
     print(f"  种子池   : 总池 {s['total']} / {s['countries']} 国（后台懒探测验证中）")
 print(f"  SOCKS5   : 127.0.0.1 账号 {b.get('socks_username','')}（密码见面板代理设置）")
 print("  订阅     : 登录面板后在「订阅」区复制/扫码（本地生成，不走第三方）")
-print("  节点     : Hysteria2 直连极速，其余四协议走家宽住宅 IP")
+print("  节点     : Hysteria2 直连极速，其余五协议走家宽住宅 IP")
 PYEOF
 case "$CERT_RESULT" in
   domain) say "证书：域名 ACME（90天，timer自动续）" ;;

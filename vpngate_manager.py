@@ -2601,6 +2601,7 @@ ROOT_HINT_HTML = r"""<!DOCTYPE html>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <link rel="icon" href="data:,">
+  <meta name="lb-build" content="lbv5">
   <title>云上老兵 · 家宽版</title>
   <style>
     body{font-family:system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;
@@ -2625,6 +2626,7 @@ LOGIN_HTML = r"""<!DOCTYPE html>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <link rel="icon" href="data:,">
+  <meta name="lb-build" content="lbv5">
   <title>云上老兵 · 家宽版 - 安全登录</title>
   <style>
     :root {
@@ -2930,13 +2932,16 @@ LOGIN_HTML = r"""<!DOCTYPE html>
       try {
         const response = await fetchWithTimeout("./api/login", {
           method: "POST",
+          cache: "no-store",
+          credentials: "same-origin",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ username: uname, password: pwd })
         }, 20000);
         
         const data = await response.json();
         if (response.ok && data.ok) {
-          window.location.reload();
+          // 带版本参数重载，绕开旧浏览器缓存的旧版面板 HTML/JS
+          window.location.replace(window.location.pathname + "?lbv=" + Date.now());
         } else {
           errorText.textContent = data.error || "账号或密码不正确，请重新输入";
           errorText.style.display = "block";
@@ -2963,6 +2968,7 @@ INDEX_HTML = r"""<!doctype html>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <link rel="icon" href="data:,">
+  <meta name="lb-build" content="lbv5">
   <title>云上老兵 · 家宽版</title>
   <style>
     :root {
@@ -6419,7 +6425,15 @@ class Handler(BaseHTTPRequestHandler):
         address = ipaddress.ip_address(self.client_address[0])
         if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped:
             address = address.ipv4_mapped
-        return address.is_loopback and self.headers.get("X-Forwarded-Proto", "").lower() == "https"
+        if not address.is_loopback:
+            return False
+        if self.headers.get("X-Forwarded-Proto", "").lower() == "https":
+            return True
+        for h in ("Origin", "Referer"):
+            v = self.headers.get(h, "")
+            if v.lower().startswith("https://"):
+                return True
+        return False
 
     def request_origin_allowed(self) -> bool:
         if self.headers.get("Sec-Fetch-Site") in {"cross-site", "same-site"}:
@@ -6448,6 +6462,25 @@ class Handler(BaseHTTPRequestHandler):
         if self.uses_https():
             self.send_header("Strict-Transport-Security", "max-age=31536000")
 
+
+    def _cookies(self) -> dict:
+        cookies = {}
+        for item in self.headers.get("Cookie", "").split(";"):
+            item = item.strip()
+            if "=" in item:
+                k, v = item.split("=", 1)
+                cookies.setdefault(k.strip(), v.strip())  # 第一个优先
+        return cookies
+
+    def _clear_stale_session_cookies(self, secret_path: str) -> list:
+        """清掉旧系统/旧路径残留的同名 session cookie（自愈）。"""
+        secure = "; Secure" if self.uses_https() else ""
+        out = [f"session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0{secure}"]
+        if secret_path:
+            out.append(f"session=; Path=/{secret_path}/; HttpOnly; "
+                       f"SameSite=Strict; Max-Age=0{secure}")
+        return out
+
     def get_secret_path(self) -> str:
         ui_cfg = load_ui_config()
         return ui_cfg["secret_path"]
@@ -6459,16 +6492,7 @@ class Handler(BaseHTTPRequestHandler):
             print("[Auth] 管理后台密码为空，已拒绝访问。请检查 ui_auth.json。", flush=True)
             return False
         
-        cookie_header = self.headers.get("Cookie", "")
-        cookies = {}
-        if cookie_header:
-            for item in cookie_header.split(";"):
-                item = item.strip()
-                if "=" in item:
-                    k, v = item.split("=", 1)
-                    cookies[k.strip()] = v.strip()
-        
-        session_token = cookies.get("session")
+        session_token = self._cookies().get("session")
         if not session_token:
             return False
             
@@ -6527,11 +6551,18 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, format: str, *args: Any) -> None:
         print(f"[{self.log_date_time_string()}] {format % args}", flush=True)
 
-    def send_bytes(self, body: bytes, content_type: str, status: HTTPStatus = HTTPStatus.OK) -> None:
+    def send_bytes(self, body: bytes, content_type: str, status: HTTPStatus = HTTPStatus.OK,
+                   extra_headers: list | None = None) -> None:
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
+        # 登录页/面板 HTML 绝不缓存：旧 JS 与新后端对不上是登录空转主因之一
+        self.send_header("Cache-Control", "no-store, no-cache, must-revalidate")
+        self.send_header("Pragma", "no-cache")
+        self.send_header("Expires", "0")
+        for _h in (extra_headers or []):
+            _k, _v = _h.split(":", 1)
+            self.send_header(_k.strip(), _v.strip())
         # keep-alive 下早期拒绝（来源不匹配/未授权等）若未读请求体，
         # 残留字节会被当成下一请求解析；未消费 body 时明确关连接。
         if not self._body_consumed and parse_int(self.headers.get("Content-Length")) > 0:
@@ -6588,7 +6619,13 @@ class Handler(BaseHTTPRequestHandler):
         
         if not self.is_authorized():
             if effective_path in ("/", "/index.html"):
-                self.send_bytes(LOGIN_HTML.encode("utf-8"), "text/html; charset=utf-8")
+                # 带失效旧 cookie 进来：先清掉同名残留再给登录页，
+                # 登录成功后只剩随机路径的新 session，不再互相覆盖。
+                _clear = [f"Set-Cookie: {c}" for c in
+                          self._clear_stale_session_cookies(self.get_secret_path())]
+                self.send_bytes(LOGIN_HTML.encode("utf-8"),
+                                "text/html; charset=utf-8",
+                                extra_headers=_clear)
                 return
             else:
                 self.send_json({"error": "Unauthorized"}, HTTPStatus.UNAUTHORIZED)
@@ -6874,6 +6911,7 @@ class Handler(BaseHTTPRequestHandler):
                     secret_path = self.get_secret_path()
                     cookie_path = f"/{secret_path}/" if secret_path else "/"
                     secure = "; Secure" if self.uses_https() else ""
+                    self.send_header("Set-Cookie", f"session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0{secure}")
                     self.send_header("Set-Cookie", f"session={token}; Path={cookie_path}; HttpOnly; SameSite=Strict; Max-Age={UI_SESSION_TTL_SECONDS}{secure}")
                     self.end_headers()
                     self.wfile.write(body)
@@ -6885,15 +6923,7 @@ class Handler(BaseHTTPRequestHandler):
 
         if effective_path == "/api/logout":
             try:
-                cookie_header = self.headers.get("Cookie", "")
-                cookies = {}
-                if cookie_header:
-                    for item in cookie_header.split(";"):
-                        item = item.strip()
-                        if "=" in item:
-                            k, v = item.split("=", 1)
-                            cookies[k.strip()] = v.strip()
-                session_token = cookies.get("session")
+                session_token = self._cookies().get("session")
                 if session_token:
                     with lock:
                         active_sessions.pop(session_token, None)

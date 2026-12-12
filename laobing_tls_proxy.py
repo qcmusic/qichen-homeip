@@ -5,6 +5,10 @@
 证书自签或 ACME 均可。无第三方依赖，常驻约 10MB。
 用法：laobing_tls_proxy.py --listen 8443 --target 127.0.0.1:8787
       --cert cert.pem --key key.pem
+
+关键：X-Forwarded-Proto 必须注入到 keep-alive 连接的每一个请求。
+旧版只注入第一个请求，浏览器复用连接发 POST /api/login 时面板
+按 http 比对 https Origin 直接 403，表现为登录空转（无痕/新连接正常）。
 """
 import argparse
 import socket
@@ -12,20 +16,69 @@ import ssl
 import threading
 
 
-def pump(src, dst, inject_https=False):
-    first = True
+def pump(src, dst):
     try:
         while True:
             data = src.recv(65536)
             if not data:
                 break
-            if first and inject_https and b"\r\n" in data:
-                # 告诉面板本体这是 HTTPS 入口，否则来源校验会拒浏览器登录
-                head, _, rest = data.partition(b"\r\n")
-                if b"x-forwarded-proto" not in data.lower():
-                    data = head + b"\r\nX-Forwarded-Proto: https\r\n" + rest
-            first = False
             dst.sendall(data)
+    except OSError:
+        pass
+    finally:
+        for s in (src, dst):
+            try:
+                s.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+
+def _read_exactly(src, buf, n):
+    while len(buf) < n:
+        chunk = src.recv(65536)
+        if not chunk:
+            break
+        buf += chunk
+    return buf
+
+
+def pump_requests(src, dst):
+    """逐请求转发并注入 X-Forwarded-Proto: https。"""
+    buf = b""
+    try:
+        while True:
+            while b"\r\n\r\n" not in buf:
+                chunk = src.recv(65536)
+                if not chunk:
+                    return
+                buf += chunk
+                if len(buf) > 262144:
+                    return
+            head, buf = buf.split(b"\r\n\r\n", 1)
+            length = 0
+            chunked = False
+            for line in head.split(b"\r\n")[1:]:
+                low = line.lower()
+                if low.startswith(b"content-length:"):
+                    try:
+                        length = int(low.split(b":", 1)[1].strip())
+                    except ValueError:
+                        length = 0
+                elif low.startswith(b"transfer-encoding:") and b"chunked" in low:
+                    chunked = True
+            if b"x-forwarded-proto" not in head.lower():
+                first, _, rest = head.partition(b"\r\n")
+                head = first + b"\r\nX-Forwarded-Proto: https"
+                if rest:
+                    head += b"\r\n" + rest
+            if chunked:
+                # 面板 API 不用 chunked 请求；原样透传剩余流
+                dst.sendall(head + b"\r\n\r\n" + buf)
+                pump(src, dst)
+                return
+            buf = _read_exactly(src, buf, length)
+            body, buf = buf[:length], buf[length:]
+            dst.sendall(head + b"\r\n\r\n" + body)
     except OSError:
         pass
     finally:
@@ -42,7 +95,8 @@ def handle(client, target):
     except OSError:
         client.close()
         return
-    threading.Thread(target=pump, args=(client, upstream, True), daemon=True).start()
+    threading.Thread(target=pump_requests, args=(client, upstream),
+                     daemon=True).start()
     pump(upstream, client)
 
 

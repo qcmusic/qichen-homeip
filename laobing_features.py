@@ -112,6 +112,42 @@ def _cert_pin_sha256(cert_path):
         return ""
 
 
+def _cert_covers_host(cert_path, host):
+    """正规档校验：证书未过期且 SAN 覆盖 host（域名或 IP）。
+
+    cert_status.json 说 domain/ip 但实际证书对不上（重装时 acme 跳过
+    续期被误判失败、自签覆盖了面板证书等）时，若仍省略 insecure，
+    Hy2/TUIC/AnyTLS 三协议会一起 TLS 校验失败（延迟全 -1）。
+    校验不过就降级自签语义（insecure+pinSHA256），保证能连。"""
+    try:
+        out = subprocess.run(
+            ["openssl", "x509", "-in", str(cert_path), "-noout",
+             "-enddate", "-ext", "subjectAltName"],
+            capture_output=True, text=True, timeout=10)
+        text = out.stdout + out.stderr
+        if out.returncode != 0:
+            return False
+        import datetime
+        m = re.search(r"notAfter=(.+)", text)
+        if m:
+            exp = datetime.datetime.strptime(
+                m.group(1).strip(), "%b %d %H:%M:%S %Y %Z")
+            if exp < datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None):
+                return False
+        sans = re.findall(r"(?:DNS|IP Address):([^,\s]+)", text)
+        host_l = str(host).lower()
+        for san in sans:
+            san_l = san.lower()
+            if san_l == host_l:
+                return True
+            if san_l.startswith("*.") and host_l.endswith(san_l[1:]) \
+                    and host_l.count(".") == san_l.count("."):
+                return True
+        return False
+    except Exception:
+        return False
+
+
 def reconcile_tls(data_dir: Path, s):
     """证书档位与订阅 TLS 参数对账（自愈）。
 
@@ -140,11 +176,13 @@ def reconcile_tls(data_dir: Path, s):
     host = str(status.get("host") or s.get("host") or "")
     if mode not in ("domain", "ip", "selfsigned") or not host:
         return False
+    # 正规档必须证书真的覆盖 host 且未过期，否则降级自签语义，
+    # 绝不让订阅省略 insecure 却对着一张对不上的证书校验。
+    proper = mode in ("domain", "ip") and _cert_covers_host(cert, host)
     new = {"tls_cert_path": str(cert), "tls_key_path": str(key),
            "tls_host": host, "tls_sni": host,
-           "tls_insecure": mode == "selfsigned",
-           "tls_pin_sha256": _cert_pin_sha256(cert)
-           if mode == "selfsigned" else ""}
+           "tls_insecure": not proper,
+           "tls_pin_sha256": "" if proper else _cert_pin_sha256(cert)}
     changed = any(s.get(k) != v for k, v in new.items())
     if changed:
         s.update(new)
@@ -176,20 +214,71 @@ def ensure_cert(data_dir: Path, s):
         pass
 
 
+_restart_timer = None
+
+
+def _schedule_singbox_restart():
+    """sing-box.json 变了就重启服务加载新配置/新证书。
+
+    历史 bug：重装/对账后只重写了配置文件，`systemctl enable --now`
+    不重启已运行的 sing-box，服务端还 presenting 旧自签证书，
+    订阅却已按正规证书省略 insecure，Hy2/TUIC/AnyTLS 全 -1。
+    只在 systemd 单元存在且服务 active 时重启（安装器首装/干跑/
+    本地测试不触发），1 秒防抖合并连续保存。"""
+    global _restart_timer
+    if os.environ.get("LAOBING_NO_SERVICE_RESTART") == "1":
+        return
+    if not Path("/etc/systemd/system/laobing-singbox.service").exists():
+        return
+    def _do():
+        try:
+            r = subprocess.run(["systemctl", "is-active", "laobing-singbox"],
+                               capture_output=True, text=True, timeout=10)
+            if r.stdout.strip() == "active":
+                subprocess.run(["systemctl", "restart", "laobing-singbox"],
+                               capture_output=True, timeout=30)
+        except Exception:
+            pass
+    with _lock:
+        if _restart_timer is not None:
+            _restart_timer.cancel()
+        _restart_timer = threading.Timer(1.0, _do)
+        _restart_timer.daemon = True
+        _restart_timer.start()
+
+
 def save_settings(data_dir: Path, s):
     with _lock:
         data_dir.mkdir(parents=True, exist_ok=True)
+        # 先对账+定证书再落盘，cert_path/tls_* 与 sing-box.json 一致，
+        # 不留「设置文件是旧证书、配置文件是新证书」的半截状态。
+        _tls_keys = ("tls_host", "tls_sni", "tls_insecure",
+                     "tls_pin_sha256", "tls_cert_path")
+        try:
+            _disk = json.loads((data_dir / SETTINGS_NAME).read_text())
+        except Exception:
+            _disk = {}
+        _tls_before = tuple(_disk.get(k) for k in _tls_keys)
+        reconcile_tls(data_dir, s)
+        _tls_changed = bool(_disk) and \
+            tuple(s.get(k) for k in _tls_keys) != _tls_before
+        ensure_cert(data_dir, s)
         f = data_dir / SETTINGS_NAME
         f.write_text(json.dumps(s, ensure_ascii=False, indent=2))
         try:
             f.chmod(0o600)
         except OSError:
             pass
-        reconcile_tls(data_dir, s)
-        ensure_cert(data_dir, s)
         cfg = sg.build_config(s)
-        (data_dir / "sing-box.json").write_text(
-            json.dumps(cfg, ensure_ascii=False, indent=2))
+        cfg_text = json.dumps(cfg, ensure_ascii=False, indent=2)
+        cfg_file = data_dir / "sing-box.json"
+        old_text = cfg_file.read_text() if cfg_file.exists() else ""
+        if cfg_text != old_text:
+            cfg_file.write_text(cfg_text)
+        # 配置文本没变但证书指纹/档位变了（同路径换证），进程内存里
+        # 还是旧证书，同样必须重启，否则订阅 pin 与服务端证书对不上。
+        if cfg_text != old_text or _tls_changed:
+            _schedule_singbox_restart()
     return s
 
 
