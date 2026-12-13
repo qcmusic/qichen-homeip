@@ -100,6 +100,11 @@ else
   curl -fsSL "$TARBALL" | tar -xz -C "$APP_DIR" --strip-components=1
 fi
 [ -f "$APP_DIR/vpngate_manager.py" ] || die "源码不完整：缺 vpngate_manager.py"
+# 记录当前 main commit，面板「检测更新」据此判断（失败不挡安装）
+BUILD_SHA=$(curl -fsS --max-time 10 "https://api.github.com/repos/$REPO/commits/main" 2>/dev/null | python3 -c "import json,sys; print(json.load(sys.stdin).get('sha',''))" 2>/dev/null || echo "")
+if [ -n "$BUILD_SHA" ]; then
+  printf '{"commit": "%s", "channel": "main"}\n' "$BUILD_SHA" > "$DATA_DIR/laobing_build.json"
+fi
 
 # ---------- 4. sing-box 钉版官方下载 + SHA256 校验 ----------
 SB_TARBALL="${LAOBING_SINGBOX_TARBALL:-}"

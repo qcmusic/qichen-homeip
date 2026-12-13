@@ -32,6 +32,7 @@ import concurrent.futures
 import sys
 import uuid
 import laobing_features as lb
+import laobing_update as lbupd
 
 class DualStackHTTPServer(ThreadingHTTPServer):
     def __init__(self, server_address, RequestHandlerClass, bind_and_activate=True):
@@ -183,7 +184,7 @@ except OSError:
     _version_text = DEFAULT_APP_VERSION
 APP_VERSION = _version_text if re.fullmatch(r"\d+\.\d+(?:\.\d+)?", _version_text) else DEFAULT_APP_VERSION
 APP_VERSION_LABEL = f"云上老兵 · 家宽版 V{APP_VERSION}"
-GITHUB_REPOSITORY = os.environ.get("LAOBING_GITHUB_REPO", "laobing-homeip/laobing-homeip")  # 占位，发布时改
+GITHUB_REPOSITORY = os.environ.get("LAOBING_GITHUB_REPO", "zjh012600/laobing-homeip")
 GITHUB_REPOSITORY_URL = f"https://github.com/{GITHUB_REPOSITORY}"
 GITHUB_MAIN_BRANCH_URL = f"{GITHUB_REPOSITORY_URL}/tree/main"
 GITHUB_LATEST_RELEASE_API = f"https://api.github.com/repos/{GITHUB_REPOSITORY}/releases/latest"
@@ -924,32 +925,11 @@ def parse_release_version(value: Any) -> tuple[int, int, int]:
     return tuple(int(part or 0) for part in match.groups())
 
 def check_latest_release() -> dict[str, Any]:
-    payload = json.loads(fetch_api_text(GITHUB_LATEST_RELEASE_API, True))
-    if not isinstance(payload, dict):
-        raise ValueError("GitHub Release API 返回格式无效")
-    if payload.get("draft") or payload.get("prerelease"):
-        raise ValueError("GitHub 最新版本不是正式版")
-
-    latest_tag = str(payload.get("tag_name") or "").strip()
-    latest_version = parse_release_version(latest_tag)
-    current_version = parse_release_version(APP_VERSION)
-    release_url = f"{GITHUB_REPOSITORY_URL}/releases/tag/{urllib.parse.quote(latest_tag, safe='')}"
-
-    return {
-        "ok": True,
-        "current_version": APP_VERSION,
-        "current_version_label": APP_VERSION_LABEL,
-        "latest_version": ".".join(str(part) for part in latest_version),
-        "latest_tag": latest_tag,
-        "latest_name": str(payload.get("name") or latest_tag),
-        "published_at": str(payload.get("published_at") or ""),
-        "update_available": latest_version > current_version,
-        "release_url": release_url,
-        "main_branch_url": GITHUB_MAIN_BRANCH_URL,
-        "deployment_mode": DEPLOYMENT_MODE,
-        "deployment_mode_label": DEPLOYMENT_MODE_LABEL,
-        "update_command": UPDATE_COMMAND,
-    }
+    result = lbupd.check_main(DATA_DIR, APP_VERSION)
+    result["current_version_label"] = APP_VERSION_LABEL
+    result["deployment_mode"] = DEPLOYMENT_MODE
+    result["deployment_mode_label"] = DEPLOYMENT_MODE_LABEL
+    return result
 
 def parse_vpngate_rows(text: str) -> list[dict[str, str]]:
     return snapshot_utils.parse_and_validate_snapshot(text, max_rows=MAX_SCAN_ROWS)
@@ -4275,6 +4255,7 @@ INDEX_HTML = r"""<!doctype html>
       <div class="dialog-head"><h3 id="about_title">版本与帮助</h3><button type="button" onclick="hideModal('about_modal')">关闭</button></div>
       <div class="version-current"><strong id="current_version_label">云上老兵 · 家宽版</strong><div id="deployment_mode_label" class="version-current-meta"></div></div>
       <button id="check_update_btn" type="button" onclick="checkForUpdate(event)">检测更新</button>
+      <button id="apply_update_btn" type="button" onclick="applyUpdate(event)" hidden>一键更新</button>
       <div id="update_check_status" class="update-check-status" role="status" hidden></div>
       <p style="font-size:13px;opacity:.8">基于开源上游 OpenMili/aimili-vpngate（GPL-3.0）二次开发，保留署名与许可证。仓库：<a href="https://github.com/zjh012600/laobing-homeip" target="_blank" rel="noopener">github.com/zjh012600/laobing-homeip</a>。</p>
     </div>
@@ -5606,31 +5587,26 @@ $("btn_test_proxy").onclick = async () => {
 async function checkForUpdate(event) {
   if (event) event.stopPropagation();
   const button = $("check_update_btn");
+  const applyBtn = $("apply_update_btn");
   const statusBox = $("update_check_status");
-  const releaseLink = $("latest_release_link");
   if (!button || !statusBox) return;
-
   button.disabled = true;
   statusBox.hidden = false;
   statusBox.className = "update-check-status";
-  statusBox.textContent = "正在连接 GitHub 检查最新正式版...";
+  statusBox.textContent = "正在连接 GitHub 检查 main 最新版...";
   try {
     const response = await fetchWithTimeout("./api/check_update", { cache: "no-store" }, 25000);
     const result = await readJsonResponse(response, "更新检查失败");
-    if (!response.ok || !result.ok) {
-      throw new Error(result.error || "更新检查失败");
-    }
-    if (releaseLink && result.release_url) releaseLink.href = result.release_url;
+    if (!response.ok || !result.ok) throw new Error(result.error || "更新检查失败");
+    const cur = result.current_commit_short ? `当前 ${result.current_version_label} (${result.current_commit_short})` : `当前 ${result.current_version_label}`;
     if (result.update_available) {
       statusBox.className = "update-check-status available";
-      if (result.deployment_mode === "docker") {
-        statusBox.textContent = `发现正式版 ${result.latest_tag}。请在 VPS 执行：${result.update_command}`;
-      } else {
-        statusBox.textContent = `发现正式版 ${result.latest_tag}。请执行：${result.update_command}`;
-      }
+      statusBox.textContent = `${cur}，发现新版 ${result.latest_commit_short}：${result.latest_message}。数据、凭据与证书保留，更新约 1 分钟，面板会短暂重启。`;
+      if (applyBtn) applyBtn.hidden = false;
     } else {
       statusBox.className = "update-check-status current";
-      statusBox.textContent = `当前 ${result.current_version_label} 已是最新正式版。`;
+      statusBox.textContent = `${cur} 已是最新版 (${result.latest_commit_short})。`;
+      if (applyBtn) applyBtn.hidden = true;
     }
   } catch (error) {
     statusBox.className = "update-check-status error";
@@ -5638,6 +5614,41 @@ async function checkForUpdate(event) {
   } finally {
     button.disabled = false;
   }
+}
+
+async function applyUpdate(event) {
+  if (event) event.stopPropagation();
+  const applyBtn = $("apply_update_btn");
+  const statusBox = $("update_check_status");
+  if (!confirm("确认一键更新到 main 最新版？\n数据、账号密码与证书保留，旧版自动备份，失败自动回滚。面板将短暂重启。")) return;
+  applyBtn.disabled = true;
+  statusBox.hidden = false;
+  statusBox.className = "update-check-status";
+  statusBox.textContent = "正在下载更新，面板重启后自动恢复，请稍候...";
+  try {
+    const response = await fetchWithTimeout("./api/laobing/apply_update", { method: "POST", cache: "no-store" }, 25000);
+    const result = await readJsonResponse(response, "更新启动失败");
+    if (!response.ok || !result.ok) throw new Error(result.error || "更新启动失败");
+  } catch (error) {
+    // 面板可能已在重启，继续轮询恢复
+  }
+  for (let i = 0; i < 60; i++) {
+    await new Promise(r => setTimeout(r, 3000));
+    try {
+      const r = await fetchWithTimeout("./api/check_update", { cache: "no-store" }, 8000);
+      const result = await readJsonResponse(r, "");
+      if (r.ok && result.ok && !result.update_available) {
+        statusBox.className = "update-check-status current";
+        statusBox.textContent = `更新完成，已是最新版 (${result.latest_commit_short})。刷新页面生效。`;
+        applyBtn.hidden = true;
+        return;
+      }
+      if (r.ok && result.ok) statusBox.textContent = "面板已恢复，正在确认版本...";
+    } catch (e) { /* 重启中 */ }
+  }
+  statusBox.className = "update-check-status error";
+  statusBox.textContent = "更新仍在进行或已回滚，请稍后刷新页面再检测更新。";
+  applyBtn.disabled = false;
 }
 
 function setAdminMenu(open) {
@@ -6751,7 +6762,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(check_latest_release())
             except Exception as exc:
                 self.send_json(
-                    {"ok": False, "error": f"无法检查 GitHub 正式版更新: {exc}"},
+                    {"ok": False, "error": f"无法检查 GitHub 更新: {exc}"},
                     HTTPStatus.BAD_GATEWAY,
                 )
         elif effective_path.startswith("/configs/"):
@@ -7025,6 +7036,17 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json({"ok": True})
             except Exception as exc:
                 self.send_json({"ok": False, "error": str(exc)}, HTTPStatus.BAD_REQUEST)
+            return
+        if effective_path == "/api/laobing/apply_update":
+            try:
+                info = check_latest_release()
+                if not info["update_available"]:
+                    self.send_json({"ok": True, "already_latest": True})
+                    return
+                lbupd.start_update(ROOT_DIR, DATA_DIR, info["latest_commit"], UI_PORT)
+                self.send_json({"ok": True, "updating_to": info["latest_commit_short"]})
+            except Exception as exc:
+                self.send_json({"ok": False, "error": str(exc)}, HTTPStatus.BAD_GATEWAY)
             return
         if effective_path == "/api/laobing/settings":
             try:
