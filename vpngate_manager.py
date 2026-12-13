@@ -4539,8 +4539,9 @@ function lbPurityCard(p){if(!p||p.score==null)return '<div style="margin-top:8px
   const parts=(p.parts||[]).map(x=>`<li>${x.label} ${x.delta?('<b style="color:#c62828">'+x.delta+'</b>'):'<b style="color:#1b7a43">✓</b>'}${x.note?' · '+x.note:''}</li>`).join('');
   return `<div style="margin-top:8px;border-top:1px dashed #b6d4f5;padding-top:8px">纯净度（本机评估）<br><span class="lb-purity-big" style="color:${color}">${p.score}</span> <span class="lb-purity ${lbPurityCls(p.score)}">${p.level}</span><details><summary style="cursor:pointer;color:#0b5ed7">构成明细（扣分项）</summary><ul class="lb-purity-parts">${parts}</ul><small>${p.note||''}</small></details></div>`;}
 
-function lbMaskOn(kind){try{const v=localStorage.getItem('lb_mask_'+(kind||'exit')+'_ip');
-  if(v!==null)return v==='1'; return localStorage.getItem('lb_mask_ip')==='1';}catch(e){return false;}}
+function lbMaskOn(kind){kind=kind||'exit'; try{const v=localStorage.getItem('lb_mask_'+kind+'_ip');
+  if(v!==null)return v==='1'; const old=localStorage.getItem('lb_mask_ip');
+  if(old!==null)return old==='1'; return kind==='server';}catch(e){return kind==='server';}}
 function lbMaskIp(ip,kind){if(!ip)return ip; if(!lbMaskOn(kind))return ip;
   const m=String(ip).match(/^(\d+)\.(\d+)\.\d+\.\d+$/); if(m)return m[1]+'.'+m[2]+'.*.*';
   if(String(ip).includes(':'))return String(ip).split(':').slice(0,2).join(':')+':*';
