@@ -4539,16 +4539,19 @@ function lbPurityCard(p){if(!p||p.score==null)return '<div style="margin-top:8px
   const parts=(p.parts||[]).map(x=>`<li>${x.label} ${x.delta?('<b style="color:#c62828">'+x.delta+'</b>'):'<b style="color:#1b7a43">✓</b>'}${x.note?' · '+x.note:''}</li>`).join('');
   return `<div style="margin-top:8px;border-top:1px dashed #b6d4f5;padding-top:8px">纯净度（本机评估）<br><span class="lb-purity-big" style="color:${color}">${p.score}</span> <span class="lb-purity ${lbPurityCls(p.score)}">${p.level}</span><details><summary style="cursor:pointer;color:#0b5ed7">构成明细（扣分项）</summary><ul class="lb-purity-parts">${parts}</ul><small>${p.note||''}</small></details></div>`;}
 
-function lbMaskOn(){try{return localStorage.getItem('lb_mask_ip')==='1';}catch(e){return false;}}
-function lbMaskIp(ip){if(!ip)return ip; if(!lbMaskOn())return ip;
+function lbMaskOn(kind){try{const v=localStorage.getItem('lb_mask_'+(kind||'exit')+'_ip');
+  if(v!==null)return v==='1'; return localStorage.getItem('lb_mask_ip')==='1';}catch(e){return false;}}
+function lbMaskIp(ip,kind){if(!ip)return ip; if(!lbMaskOn(kind))return ip;
   const m=String(ip).match(/^(\d+)\.(\d+)\.\d+\.\d+$/); if(m)return m[1]+'.'+m[2]+'.*.*';
   if(String(ip).includes(':'))return String(ip).split(':').slice(0,2).join(':')+':*';
   return ip;}
-function lbEyeBtn(){const on=lbMaskOn();
+function lbEyeBtn(kind){kind=kind||'exit'; const on=lbMaskOn(kind);
+  const label=kind==='server'?'服务器 IP':'出口 IP';
   const eye='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12z"/><circle cx="12" cy="12" r="3"/></svg>';
   const off='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 3l18 18"/><path d="M10.6 5.1A9.8 9.8 0 0 1 12 5c7 0 11 7 11 7a17 17 0 0 1-3.2 3.7M6.6 6.9A16.6 16.6 0 0 0 1 12s4 7 11 7c1.5 0 2.9-.3 4.1-.8"/></svg>';
-  return `<button type="button" class="lb-eye" title="${on?'显示完整 IP':'打码 IP（录屏/截图用）'}" aria-label="IP 打码开关" onclick="lbToggleMask()">${on?off:eye}</button>`;}
-function lbToggleMask(){try{localStorage.setItem('lb_mask_ip',lbMaskOn()?'0':'1');}catch(e){} lbLoad();}
+  return `<button type="button" class="lb-eye" title="${on?'显示完整':'打码'}${label}（录屏/截图用，可与另一类 IP 分开开关）" aria-label="${label}打码开关" onclick="lbToggleMask('${kind}')">${on?off:eye}</button>`;}
+function lbToggleMask(kind){kind=kind||'exit';
+  try{localStorage.setItem('lb_mask_'+kind+'_ip',lbMaskOn(kind)?'0':'1');}catch(e){} lbLoad();}
 let lbSubUrlCache='';
 async function lbLoad(poll){
   const r = await fetch('api/laobing/status'); if(!r.ok) return;
@@ -4572,7 +4575,7 @@ async function lbLoad(poll){
     ?' <span class="lb-badge lb-red">机房</span>'
     :' <span class="lb-badge lb-green">住宅</span>');
   document.getElementById('lb_strip_server').innerHTML =
-    '当前服务器 <b>'+(sv.ip?lbMaskIp(sv.ip):'检测中…')+'</b>'+lbEyeBtn()
+    '当前服务器 <b>'+(sv.ip?lbMaskIp(sv.ip,'server'):'检测中…')+'</b>'+lbEyeBtn('server')
     +((svPlace||sv.isp||sv.org)?'<small>'+lbFlag(sv.country_code)+' '+svPlace
       +' '+((sv.org||sv.isp||'').replace(/\s+/g,' '))+svKind+'</small>':'');
   document.getElementById('lb_cards').innerHTML =
