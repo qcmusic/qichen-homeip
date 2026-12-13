@@ -1,4 +1,4 @@
-"""云上老兵 · 家宽版 v0.1 原型：sing-box 六协议配置生成器（独立实现）。
+"""云上老兵 · 家宽版 v0.1 原型：sing-box 五协议配置生成器（独立实现）。
 
 出站分工（用户定的卖点）：
 - Hysteria2 默认直连（极速节点，机房 IP）
@@ -19,6 +19,7 @@ PROTOCOLS = [
     ("hy2", "Hysteria2", "direct", 21003),
     ("tuic", "TUIC5", "home", 21004),
     ("anytls", "AnyTLS", "home", 21005),
+    # SOCKS5 入站保留生成（手动可用），但不进订阅链接/短链/Clash
     ("socks", "SOCKS5", "home", 21006),
 ]
 EXIT_LABEL = {"direct": "直连极速", "home": "家宽"}
@@ -50,9 +51,7 @@ def _x25519_keypair():
 
 
 def alnum_password(length=24):
-    """纯字母数字密码。SOCKS5 凭据要进订阅链接 userinfo，
-    token_urlsafe 的 -_ 在部分 v2rayN 版本解析/配置生成中出问题
-    （节点导入正常、延迟 -1、服务端无认证日志），故只用字母数字。"""
+    """纯字母数字密码，避免符号在客户端解析中出问题。"""
     alphabet = string.ascii_letters + string.digits
     return "".join(secrets.choice(alphabet) for _ in range(length))
 
@@ -132,6 +131,7 @@ def build_config(s, listen="0.0.0.0"):
             "listen_port": s["ports"]["anytls"],
             "users": [{"password": s["password"]}], "tls": dict(tls),
         })
+
 
     if s["enabled"].get("socks", True):
         inbounds.append({
@@ -217,17 +217,15 @@ def share_links(s):
         q = f"sni={tls_sni}" + ("&insecure=1" if tls_insecure else "")
         links["anytls"] = (f"anytls://{pw}@{tls_host}:{s['ports']['anytls']}"
                            f"?{q}#{node_name('anytls', s)}")
-    if s["enabled"].get("socks", True):
-        # 凭据用明文 user:pass（URL 编码）：base64 userinfo 只有
-        # 新版 v2rayN SocksFmt 能解，旧版按 user:pass 拆分会得到
-        # 空账号密码，服务端日志 authentication failed username=
-        # ——TCP 测速通、真实延迟 -1，两台机器同现。明文格式
-        # 新旧解析器都支持（新版见冒号直接拆分）。
-        cred = (urllib.parse.quote(str(s.get('socks_username', 'laobing')), safe='')
-                + ":" + urllib.parse.quote(str(s.get('socks_password', '')), safe=''))
-        links["socks"] = (f"socks://{cred}@{host}:{s['ports'].get('socks',21006)}"
-                          f"#{urllib.parse.quote(node_name('socks', s))}")
     return links
+
+
+def socks_link(s):
+    """SOCKS5 节点链接：入站保留生成，但不进订阅，面板单独复制。"""
+    cred = (urllib.parse.quote(str(s.get("socks_username", "laobing")), safe="")
+            + ":" + urllib.parse.quote(str(s.get("socks_password", "")), safe=""))
+    return (f"socks://{cred}@{s['host']}:{s['ports'].get('socks', 21006)}"
+            f"#{urllib.parse.quote(node_name('socks', s))}")
 
 
 def subscription_base64(s):
@@ -276,12 +274,8 @@ def clash_yaml(s):
                   f"    password: {pw}", f"    sni: {tls_sni}"]
         if tls_insecure:
             lines.append("    skip-cert-verify: true")
-    if s["enabled"].get("socks", True):
-        lines += [f"  - name: {node_name('socks', s)}", "    type: socks5",
-                  f"    server: {host}", f"    port: {s['ports'].get('socks',21006)}",
-                  f"    username: {s.get('socks_username','laobing')}",
-                  f"    password: {s.get('socks_password','')}", "    udp: true"]
-    names = [node_name(k, s) for k, _, _, _ in PROTOCOLS if s["enabled"][k]]
+    names = [node_name(k, s) for k, _, _, _ in PROTOCOLS
+             if k != "socks" and s["enabled"][k]]
     lines += ["proxy-groups:", "  - name: 云上老兵", "    type: select",
               "    proxies:"] + [f"      - {n}" for n in names]
     lines += ["rules:", "  - MATCH,云上老兵"]

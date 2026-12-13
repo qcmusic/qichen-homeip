@@ -3936,7 +3936,7 @@ INDEX_HTML = r"""<!doctype html>
       .lb-standby-row>:nth-child(7){order:7;display:block;text-align:left}
       .lb-standby-row>:nth-child(8),.lb-standby-row>:nth-child(9){
         order:8;flex:1 1 0;width:auto;min-height:44px}
-      /* 六协议 / 手动节点卡片式 */
+      /* 五协议 / 手动节点卡片式 */
       .lb-proto-row,.lb-manual-row{display:flex;flex-wrap:wrap;align-items:center;
         gap:7px 8px;padding:12px;margin-bottom:10px;border:1px solid #c9def5;
         border-radius:12px;background:#f7fbff;min-height:0}
@@ -4372,7 +4372,7 @@ INDEX_HTML = r"""<!doctype html>
     <div class="node-head"><h2>云上老兵 · 家宽版</h2><button class="quiet" type="button" onclick="lbLoad()">刷新</button></div>
     <div id="lb_warn" style="display:none;background:#c62828;color:#fff;padding:10px;border-radius:8px;margin:8px 0"></div>
     <div id="lb_cards" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px;padding:8px 0"></div>
-    <div id="lb_block_protos"><h3>六协议节点 · 逐协议出口切换</h3><div id="lb_protos"></div></div>
+    <div id="lb_block_protos"><h3>五协议节点 · 逐协议出口切换</h3><div id="lb_protos"></div></div>
     <div id="lb_block_lineup"><h3>首发阵容</h3><div id="lb_standby"></div></div>
     <div id="lb_block_settings"><h3>代理设置</h3>
     <form id="lb_settings" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px">
@@ -4420,6 +4420,11 @@ INDEX_HTML = r"""<!doctype html>
       <span style="display:flex;gap:8px;margin-top:4px">
         <input id="lb_sub_clash_url" readonly style="flex:1;min-width:0">
         <button type="button" onclick="lbCopy('lb_sub_clash_url',this)">复制</button>
+      </span></label>
+    <label style="display:block;margin-top:10px">SOCKS5 节点链接（不在订阅里，真想用单独复制）
+      <span style="display:flex;gap:8px;margin-top:4px">
+        <input id="lb_socks_link" type="password" readonly style="flex:1;min-width:0">
+        <button type="button" onclick="lbCopy('lb_socks_link',this)">复制 SOCKS5 链接</button>
       </span></label>
     <label style="display:block;margin-top:10px">订阅原文（base64）
       <textarea id="lb_sub" rows="3" readonly style="width:100%;margin-top:4px"></textarea></label>
@@ -4611,6 +4616,7 @@ async function lbLoad(poll){
     d.manual_nodes.map(n=>`<div class="lb-manual-row">${lbFlag(n.country_code)}<b>${n.proto}</b><span class="lb-sb-ip">${n.host}:${n.port} ${n.remark||''}</span><span class="lb-badge lb-yellow">待检测</span><button type="button" onclick="lbManualDelete('${n.id}')">删除</button></div>`).join('')
     :'<small>暂无手动节点</small>';
   document.getElementById('lb_sub').value=d.subscription_base64;
+  document.getElementById('lb_socks_link').value=d.socks_link||'';
   const subUrl=location.origin+(d.subscription_path||'');
   document.getElementById('lb_sub_url').value=subUrl;
   document.getElementById('lb_sub_clash_url').value=subUrl+'?format=clash';
@@ -6872,7 +6878,7 @@ class Handler(BaseHTTPRequestHandler):
                 "error": "", "heartbeat_age_s": 0,
             }
             singbox_status = {
-                "name": "六协议节点层（sing-box 配置）",
+                "name": "五协议节点层（sing-box 配置）",
                 "status": "running",
                 "details": "Hy2 默认直连、其余家宽；kill-switch 已启用",
                 "error": "", "heartbeat_age_s": 0,

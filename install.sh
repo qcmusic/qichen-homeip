@@ -286,7 +286,7 @@ WantedBy=multi-user.target
 EOF
 cat > "$UNIT_DIR/laobing-singbox.service" <<EOF
 [Unit]
-Description=云上老兵 · 家宽版 六协议节点 (sing-box)
+Description=云上老兵 · 家宽版 五协议节点 (sing-box)
 After=laobing-panel.service
 [Service]
 Environment=GOMEMLIMIT=64MiB
@@ -342,7 +342,7 @@ fi
 
 # ---------- 8. 防火墙：只开需要的端口，绝不 flush ----------
 PORTS_TCP="80 $PANEL_PORT 21001 21002 21005 21006"  # 80=ACME证书验证/续期
-PORTS_UDP="21003 21004"  # SOCKS5(21006) 只监听 TCP，UDP 走 UDP ASSOCIATE，不单独放行
+PORTS_UDP="21003 21004"
 if [ "$DRY_RUN" = "1" ]; then
   say "(dry-run) 将放行 TCP $PORTS_TCP / UDP $PORTS_UDP（不 flush 现有规则）"
 elif command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q "Status: active"; then
@@ -382,7 +382,8 @@ if [ "$SWAP_MB" != "0" ] && [ ! -f /swapfile-laobing ]; then
   fi
 fi
 
-# ---------- 9.5 SOCKS5 入站自检（21006 账号密码与订阅一致） ----------
+
+# ---------- 9.5 SOCKS5 入站自检（21006 生成保留，不进订阅） ----------
 if [ "$DRY_RUN" != "1" ]; then
   if python3 - "$DATA_DIR/laobing_settings.json" <<'PYEOF'
 import json, socket, sys, time
@@ -390,7 +391,7 @@ s = json.load(open(sys.argv[1]))
 port = int(s.get("ports", {}).get("socks", 21006))
 u = str(s.get("socks_username", "laobing")).encode()
 p = str(s.get("socks_password", "")).encode()
-for _ in range(10):  # sing-box 刚重启，等监听就绪
+for _ in range(10):
     try:
         c = socket.create_connection(("127.0.0.1", port), timeout=3)
         break
@@ -404,7 +405,7 @@ c.sendall(b"\x01" + bytes([len(u)]) + u + bytes([len(p)]) + p)
 assert c.recv(2) == b"\x01\x00"
 c.close()
 PYEOF
-  then say "SOCKS5 入站自检通过（21006 账号密码与订阅一致）"
+  then say "SOCKS5 入站自检通过（21006 生成保留，不进订阅）"
   else warn "SOCKS5 入站自检未通过：查 systemctl status laobing-singbox 与 21006 监听"
   fi
 fi
@@ -424,9 +425,8 @@ print(f"  服务器国家: {b.get('server_country') or '未检测到'}（默认�
 if b.get("seed"):
     s = b["seed"]
     print(f"  种子池   : 总池 {s['total']} / {s['countries']} 国（后台懒探测验证中）")
-print(f"  SOCKS5   : 127.0.0.1 账号 {b.get('socks_username','')}（密码见面板代理设置）")
 print("  订阅     : 登录面板后在「订阅」区复制/扫码（本地生成，不走第三方）")
-print("  节点     : Hysteria2 直连极速，其余五协议走家宽住宅 IP")
+print("  节点     : Hysteria2 直连极速，其余四协议走家宽住宅 IP")
 PYEOF
 case "$CERT_RESULT" in
   domain) say "证书：域名 ACME（90天，timer自动续）" ;;
@@ -434,5 +434,4 @@ case "$CERT_RESULT" in
   *) warn "证书：自签（浏览器提示不安全点继续；放行80后重跑可换正规证书）" ;;
 esac
 warn "云厂商控制台安全列表记得放行 TCP $PORTS_TCP / UDP $PORTS_UDP"
-say "说明：SOCKS5(21006) 只监听 TCP 是正常的；UDP 通过 SOCKS5 UDP ASSOCIATE 复用，ss -lnup 查不到 UDP 监听不代表没开，无需为 21006 单独放行 UDP 端口。"
 [ "$DRY_RUN" = "1" ] && say "dry-run 结束：未改系统服务/防火墙，产物在 $HOME_DIR"

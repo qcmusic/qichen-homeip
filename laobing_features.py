@@ -1,6 +1,6 @@
 """云上老兵 · 家宽版新增功能层（独立实现，GPL-3.0）。
 
-合并进上游面板的功能：六协议管理、订阅/二维码、出口状态卡、
+合并进上游面板的功能：五协议管理、订阅/二维码、出口状态卡、
 kill-switch 明示、系统状态、节点池三档数字、首发阵容、代理设置页。
 只借鉴同类产品的功能思路，代码与文案全部自写。
 """
@@ -69,7 +69,8 @@ def load_settings(data_dir: Path):
                     # 订阅短链 /s/<token>：随机 token 即访问凭据，可在面板重置
                     s["subscription_token"] = secrets.token_hex(16)
                     dirty = True
-                # 六协议迁移：老设置补 SOCKS5 入站/出口/端口/随机凭据
+                # 协议迁移：补齐字段。SOCKS5 入站保留生成（手动可用），
+                # 只是不进订阅链接/短链/Clash，面板协议列表也不展示。
                 for k, _n, dflt_exit, dflt_port in sg.PROTOCOLS:
                     for field, val in (("exits", dflt_exit), ("ports", dflt_port),
                                        ("enabled", True)):
@@ -79,9 +80,6 @@ def load_settings(data_dir: Path):
                 if not s.get("socks_username"):
                     s["socks_username"] = "laobing"; dirty = True
                 if not str(s.get("socks_password") or "").isalnum():
-                    # 旧密码含 -_ 等符号时部分 v2rayN 解析后延迟 -1，
-                    # 自动轮换为纯字母数字（save_settings 同步重生成
-                    # sing-box 配置并重启，订阅链接随之更新）
                     s["socks_password"] = sg.alnum_password(); dirty = True
                 if reconcile_tls(data_dir, s):
                     dirty = True
@@ -839,10 +837,11 @@ def status_payload(data_dir: Path, nodes, state):
         "protocols": [{"key": k, "name": name, "exit": s["exits"][k],
                        "port": s["ports"][k], "enabled": s["enabled"][k],
                        "node_name": sg.node_name(k, s)}
-                      for k, name, _, _ in sg.PROTOCOLS],
+                      for k, name, _, _ in sg.PROTOCOLS if k != "socks"],
         "proxy_settings": {**s["proxy"],
                            "socks_password_set": bool(s["proxy"].get("socks_password"))},
         "subscription_base64": sg.subscription_base64(s),
+        "socks_link": sg.socks_link(s),
         "subscription_path": f"/s/{s['subscription_token']}",
     }
 
