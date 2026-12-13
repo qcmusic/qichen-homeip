@@ -18,6 +18,7 @@ from pathlib import Path
 from unittest import mock
 
 import proxy_server
+import vpngate_manager
 import panel_access
 import release_utils
 from scripts import build_release_archives
@@ -1552,6 +1553,23 @@ class ProxyServerConcurrencyTests(unittest.TestCase):
                 target()
 
         self.assertEqual([("first", "first"), ("second", "second")], seen)
+
+
+class LoginRememberTests(unittest.TestCase):
+    def test_remember_checkbox_and_autocomplete_switch(self):
+        html = vpngate_manager.LOGIN_HTML
+        self.assertIn("记住用户名和密码", html)
+        self.assertIn('id="lb-remember"', html)
+        # 默认不勾选：防旧凭据填充
+        self.assertIn('name="lbv4-username"', html)
+        self.assertIn('autocomplete="new-password"', html)
+        # 勾选后切换为密码管理器语义
+        self.assertIn('u.name = "username"', html)
+        self.assertIn('"current-password"', html)
+        self.assertIn("PasswordCredential", html)
+        # 取消勾选清除已记用户名
+        self.assertIn("localStorage.removeItem(LB_REMEMBER_KEY)", html)
+        self.assertIn("localStorage.setItem(LB_REMEMBER_KEY, uname)", html)
 
 
 if __name__ == "__main__":

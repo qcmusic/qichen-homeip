@@ -2786,6 +2786,11 @@ LOGIN_HTML = r"""<!DOCTYPE html>
       box-shadow: 0 4px 12px rgba(99, 102, 241, 0.25);
     }
 
+    .remember-row{display:flex;align-items:center;gap:10px;min-height:44px;
+      margin:4px 0 16px 4px;text-align:left;cursor:pointer;user-select:none;
+      color:var(--text-secondary);font-size:14px}
+    .remember-row input[type="checkbox"]{width:20px;height:20px;flex:0 0 auto;
+      accent-color:var(--primary);cursor:pointer;margin:0}
     .login-btn:hover {
       background: var(--primary-hover);
       transform: translateY(-1px);
@@ -2899,6 +2904,10 @@ LOGIN_HTML = r"""<!DOCTYPE html>
           <div id="error_text" class="error-message"></div>
         </div>
         
+        <label class="remember-row" for="lb-remember">
+          <input type="checkbox" id="lb-remember">
+          <span>记住用户名和密码</span>
+        </label>
         <button type="submit" id="submit_btn" class="login-btn">
           <span>登录</span>
         </button>
@@ -2917,6 +2926,36 @@ LOGIN_HTML = r"""<!DOCTYPE html>
           error => { window.clearTimeout(timeoutId); throw error; }
         );
     }
+
+    const LB_REMEMBER_KEY = "lb_remember_username";
+    function lbApplyRemember(on) {
+      const form = document.getElementById("lbv4-login-form");
+      const u = document.getElementById("lbv4-username");
+      const pw = document.getElementById("lbv4-password");
+      if (on) {
+        // 启用浏览器密码管理器：标准字段名 + autocomplete
+        form.setAttribute("autocomplete", "on");
+        u.name = "username"; u.setAttribute("autocomplete", "username");
+        pw.name = "password"; pw.setAttribute("autocomplete", "current-password");
+      } else {
+        // 防旧凭据填充：lbv4 字段名 + 关闭自动填充，并清除已记用户名
+        form.setAttribute("autocomplete", "off");
+        u.name = "lbv4-username"; u.setAttribute("autocomplete", "off");
+        pw.name = "lbv4-password"; pw.setAttribute("autocomplete", "new-password");
+        try { localStorage.removeItem(LB_REMEMBER_KEY); } catch (_) {}
+      }
+    }
+    (function lbInitRemember() {
+      const box = document.getElementById("lb-remember");
+      let saved = null;
+      try { saved = localStorage.getItem(LB_REMEMBER_KEY); } catch (_) {}
+      if (saved) {
+        document.getElementById("lbv4-username").value = saved;
+        box.checked = true;
+        lbApplyRemember(true);
+      }
+      box.addEventListener("change", () => lbApplyRemember(box.checked));
+    })();
 
     async function handleLogin(e) {
       e.preventDefault();
@@ -2940,6 +2979,18 @@ LOGIN_HTML = r"""<!DOCTYPE html>
         
         const data = await response.json();
         if (response.ok && data.ok) {
+          const remember = document.getElementById("lb-remember").checked;
+          try {
+            if (remember) localStorage.setItem(LB_REMEMBER_KEY, uname);
+            else localStorage.removeItem(LB_REMEMBER_KEY);
+          } catch (_) {}
+          if (remember && window.PasswordCredential && navigator.credentials) {
+            try {
+              await navigator.credentials.store(new PasswordCredential({
+                id: uname, password: pwd, name: uname
+              }));
+            } catch (_) { /* 浏览器拒绝保存不挡登录 */ }
+          }
           // 带版本参数重载，绕开旧浏览器缓存的旧版面板 HTML/JS
           window.location.replace(window.location.pathname + "?lbv=" + Date.now());
         } else {
@@ -4484,6 +4535,11 @@ function lbBlacklistAdd(){const v=document.getElementById("lb_blacklist_add").va
 function lbBlacklistRemove(c){lbBlacklist=lbBlacklist.filter(x=>x!==c);lbBlacklistSave();}
 async function lbManualDelete(id){await fetch("api/laobing/manual_node",{method:"POST",
   headers:{"Content-Type":"application/json"},body:JSON.stringify({action:"delete",id})});lbLoad();}
+function lbEsc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+function lbAsnLine(e){const asn=String(e?.asn||'').trim(),org=String(e?.org||'').trim();
+  if(!asn&&!org)return '<br><small>ASN —（富集未回，未测不编造）</small>';
+  const asnTxt=asn?(asn.toUpperCase().startsWith('AS')?asn.toUpperCase():'AS'+asn):'—';
+  return `<br>ASN <b>${lbEsc(asnTxt)}</b>${org?' · 所属运营商 '+lbEsc(org):''}`;}
 function lbPurityCls(score){return score==null?"lb-purity-none":score>=85?"lb-purity-high":score>=70?"lb-purity-good":score>=50?"lb-purity-mid":"lb-purity-low";}
 function lbPurityBadge(p){if(!p||p.score==null)return '<span class="lb-purity lb-purity-none" title="尚无 IP 富集结果，未测不编造">纯净度 未测</span>';
   return `<span class="lb-purity ${lbPurityCls(p.score)}" title="纯净度（本机评估）${p.level}">纯净度 ${p.score} · ${p.level}</span>`;}
@@ -4534,7 +4590,7 @@ async function lbLoad(poll){
     +((svPlace||sv.isp||sv.org)?'<small>'+lbFlag(sv.country_code)+' '+svPlace
       +' '+((sv.org||sv.isp||'').replace(/\s+/g,' '))+svKind+'</small>':'');
   document.getElementById('lb_cards').innerHTML =
-    card('出口状态', `${lbFlag(d.exit.country_code,true)}IP ${d.exit.ip?lbMaskIp(d.exit.ip):'—'}${d.exit.source==='node'?' <small>（节点 IP，出口检测中）</small>':''}<br>${d.exit.country||''} ${d.exit.city||''} ${d.exit.isp||''}<br>类型 ${lbIpTypeBadge(d.exit.ip_type)} · ${lbSpeed(d.exit.speed)}<br><small>延时三分离：网页 ${d.exit.latencies.web_ms??'—'} ms（经代理开网页）· 隧道 ${d.exit.latencies.tunnel_ms??'—'} ms（隧道内建连）· 端口 ${d.exit.latencies.port_ms??'—'} ms（到节点端口），口径不同不可混比</small>${lbPurityCard(d.exit.purity)}<button type="button" onclick="lbHeat('${d.exit.country_code}','${d.exit.country||''}')">当地时段可用性</button>`) +
+    card('出口状态', `${lbFlag(d.exit.country_code,true)}IP ${d.exit.ip?lbMaskIp(d.exit.ip):'—'}${d.exit.source==='node'?' <small>（节点 IP，出口检测中）</small>':''}<br>${d.exit.country||''} ${d.exit.city||''} ${d.exit.isp||''}<br>类型 ${lbIpTypeBadge(d.exit.ip_type)} · ${lbSpeed(d.exit.speed)}${lbAsnLine(d.exit)}<br><small>延时三分离：网页 ${d.exit.latencies.web_ms??'—'} ms（经代理开网页）· 隧道 ${d.exit.latencies.tunnel_ms??'—'} ms（隧道内建连）· 端口 ${d.exit.latencies.port_ms??'—'} ms（到节点端口），口径不同不可混比</small>${lbPurityCard(d.exit.purity)}<button type="button" onclick="lbHeat('${d.exit.country_code}','${d.exit.country||''}')">当地时段可用性</button>`) +
     card('Kill-Switch 防泄漏', d.kill_switch ? '<span class="lb-badge lb-green">已启用</span> 家宽组断线即断，绝不回落机房 IP' : '<span class="lb-badge lb-red">未启用</span>') +
     card('全球节点池', `<span style="font-size:34px;font-weight:800;color:#0d47a1;line-height:1.1">${d.pool.total.toLocaleString()}</span> <b>历史积累端点</b> · ${d.pool.servers.toLocaleString()} 台服务器 · ${d.pool.countries} 国<br>住宅预判定 ${d.pool.residential_classified.toLocaleString()} · 近 24 小时见过 ${d.pool.seen_last_24h.toLocaleString()}<br>当前可用 <b style="color:#2e7d32">${d.pool.available}</b>（本机隧道实测）<br><small>总池为 VPNGate 公开列表历史积累，失效端点降级保留、持续复检；真正连接前都会先验证。</small>`) +
     card('首发阵容速览', (d.standby.main?lbFlag(d.standby.main.country_code)+'首发 '+(d.standby.main.country||'')+' '+(d.standby.main.ip?lbMaskIp(d.standby.main.ip):''):'<span style="color:#c62828">首发未连接，替补已待命</span>')
