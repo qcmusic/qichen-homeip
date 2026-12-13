@@ -8,6 +8,7 @@
 import base64
 import json
 import secrets
+import string
 import urllib.parse
 import uuid as uuidlib
 
@@ -48,6 +49,14 @@ def _x25519_keypair():
     return enc(bytes(k)), enc(pub.to_bytes(32, "little"))
 
 
+def alnum_password(length=24):
+    """纯字母数字密码。SOCKS5 凭据要进订阅链接 userinfo，
+    token_urlsafe 的 -_ 在部分 v2rayN 版本解析/配置生成中出问题
+    （节点导入正常、延迟 -1、服务端无认证日志），故只用字母数字。"""
+    alphabet = string.ascii_letters + string.digits
+    return "".join(secrets.choice(alphabet) for _ in range(length))
+
+
 def default_settings(host="YOUR_SERVER_IP"):
     priv, pub = _x25519_keypair()
     return {
@@ -55,7 +64,7 @@ def default_settings(host="YOUR_SERVER_IP"):
         "uuid": str(uuidlib.uuid4()),
         "password": secrets.token_urlsafe(18),
         "socks_username": "laobing",
-        "socks_password": secrets.token_urlsafe(18),
+        "socks_password": alnum_password(),
         "reality_private_key": priv,
         "reality_public_key": pub,
         "reality_short_id": secrets.token_hex(4),

@@ -78,8 +78,11 @@ def load_settings(data_dir: Path):
                             s[field][k] = val; dirty = True
                 if not s.get("socks_username"):
                     s["socks_username"] = "laobing"; dirty = True
-                if not s.get("socks_password"):
-                    s["socks_password"] = secrets.token_urlsafe(18); dirty = True
+                if not str(s.get("socks_password") or "").isalnum():
+                    # 旧密码含 -_ 等符号时部分 v2rayN 解析后延迟 -1，
+                    # 自动轮换为纯字母数字（save_settings 同步重生成
+                    # sing-box 配置并重启，订阅链接随之更新）
+                    s["socks_password"] = sg.alnum_password(); dirty = True
                 if reconcile_tls(data_dir, s):
                     dirty = True
                 if dirty:
@@ -778,6 +781,11 @@ def status_payload(data_dir: Path, nodes, state):
                  or (loc_parts[-1] if len(loc_parts) > 1 else ""))
     exit_isp = (exit_info.get("isp") or exit_info.get("owner")
                 or (active or {}).get("isp", ""))
+    # ASN + 所属运营商：验真证据等级高于纯净度分数，出口卡必须直接可见
+    exit_asn = str(exit_info.get("asn") or (active or {}).get("asn") or "")
+    exit_org = (exit_info.get("owner") or exit_info.get("as_name")
+                or (active or {}).get("as_name")
+                or (active or {}).get("owner") or exit_isp)
     exit_type = (exit_info.get("ip_type")
                  or (active or {}).get("ip_type", ""))
     web_ms = state.get("proxy_latency_ms") or None
@@ -805,6 +813,8 @@ def status_payload(data_dir: Path, nodes, state):
                  "country_code": exit_code,
                  "city": exit_city,
                  "isp": exit_isp,
+                 "asn": exit_asn,
+                 "org": exit_org,
                  "ip_type": exit_type,
                  "latency_ms": web_ms,
                  # 延时三分离：网页=经代理打开网页总耗时；隧道=隧道内建连往返；

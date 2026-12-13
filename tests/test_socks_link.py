@@ -29,6 +29,12 @@ def v2rayn_parse_socks(link):
 
 
 class SocksLinkTests(unittest.TestCase):
+    def test_default_password_alnum(self):
+        for _ in range(50):
+            pw = sg.default_settings("h.example.com")["socks_password"]
+            self.assertTrue(pw.isalnum(), pw)
+            self.assertEqual(len(pw), 24)
+
     def test_link_roundtrip_and_config_match(self):
         for pw in ("abc-DEF_123", "x" * 24, "p@ss:w/rd+=", "中文密码"):
             s = sg.default_settings("bigtokyo.example.com")
