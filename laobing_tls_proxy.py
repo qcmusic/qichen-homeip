@@ -92,6 +92,7 @@ def pump_requests(src, dst):
 def handle(client, target):
     try:
         upstream = socket.create_connection(target, timeout=10)
+        upstream.settimeout(300)
     except OSError:
         client.close()
         return
@@ -120,15 +121,20 @@ def main():
     srv.bind(("::", args.listen))
     srv.listen(64)
     print(f"[tls] https://0.0.0.0:{args.listen} -> {args.target}", flush=True)
-    while True:
-        conn, _ = srv.accept()
+    def accept_one(conn):
+        # 握手必须在子线程+超时内完成：旧版在 accept 主循环同步握手，
+        # 一个连上不说话/慢握手的客户端就能堵死整个入口（2026-12-13 实测挂起）。
         try:
+            conn.settimeout(10)
             tls_conn = ctx.wrap_socket(conn, server_side=True)
+            tls_conn.settimeout(300)
         except (ssl.SSLError, OSError):
             conn.close()
-            continue
-        threading.Thread(target=handle, args=(tls_conn, (host, int(port))),
-                         daemon=True).start()
+            return
+        handle(tls_conn, (host, int(port)))
+    while True:
+        conn, _ = srv.accept()
+        threading.Thread(target=accept_one, args=(conn,), daemon=True).start()
 
 
 if __name__ == "__main__":
