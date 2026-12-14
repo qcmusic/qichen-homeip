@@ -107,6 +107,12 @@ bash <(curl -Ls https://raw.githubusercontent.com/zjh012600/laobing-homeip/main/
   no-store、登录后带版本参数重载；更新后重跑安装命令，再刷新一次
   登录页即可，不用清浏览器数据。
 
+- **面板 8443 打不开、SSH 和代理都正常**：多半是扫描器空连接
+  （只建 TCP 不发 TLS 握手）堵住面板入口。最新版入口握手在子线程
+  +10 秒超时、全局并发上限 200、单 IP 上限 20，空连接只堵自己。
+  旧版应急：SSH 进去 `sudo systemctl restart laobing-tls`
+  只重启面板入口、代理不断，然后面板一键更新到最新版。
+
 ## 风险提示
 
 VPNGate 为第三方志愿者节点，稳定性、速度与隐私无保证；

@@ -119,22 +119,49 @@ def main():
     except OSError:
         pass
     srv.bind(("::", args.listen))
-    srv.listen(64)
+    srv.listen(128)
     print(f"[tls] https://0.0.0.0:{args.listen} -> {args.target}", flush=True)
-    def accept_one(conn):
-        # 握手必须在子线程+超时内完成：旧版在 accept 主循环同步握手，
-        # 一个连上不说话/慢握手的客户端就能堵死整个入口（2026-12-13 实测挂起）。
+    # 并发上限：扫描器空连接（只建 TCP 不发 ClientHello）靠握手超时回收，
+    # 但无上限时海量空连接可耗尽线程/文件描述符。全局 200 + 单 IP 20，
+    # 超限直接关连接，正常用户（浏览器数个连接）不受影响。
+    sem = threading.Semaphore(200)
+    per_ip = {}
+    per_ip_lock = threading.Lock()
+
+    def serve(conn, ip):
+        # 握手在子线程+10s 超时内完成：旧版 accept 主循环同步握手，
+        # 一个空连接就能堵死入口（2026-12-13/14 两次实测）。
         try:
             conn.settimeout(10)
             tls_conn = ctx.wrap_socket(conn, server_side=True)
             tls_conn.settimeout(300)
         except (ssl.SSLError, OSError):
             conn.close()
-            return
-        handle(tls_conn, (host, int(port)))
+        else:
+            try:
+                handle(tls_conn, (host, int(port)))
+            except Exception:
+                pass
+        finally:
+            sem.release()
+            with per_ip_lock:
+                per_ip[ip] = per_ip.get(ip, 1) - 1
+                if per_ip[ip] <= 0:
+                    per_ip.pop(ip, None)
+
     while True:
-        conn, _ = srv.accept()
-        threading.Thread(target=accept_one, args=(conn,), daemon=True).start()
+        conn, addr = srv.accept()
+        ip = addr[0] if addr else "?"
+        if not sem.acquire(blocking=False):
+            conn.close()
+            continue
+        with per_ip_lock:
+            if per_ip.get(ip, 0) >= 20:
+                sem.release()
+                conn.close()
+                continue
+            per_ip[ip] = per_ip.get(ip, 0) + 1
+        threading.Thread(target=serve, args=(conn, ip), daemon=True).start()
 
 
 if __name__ == "__main__":
