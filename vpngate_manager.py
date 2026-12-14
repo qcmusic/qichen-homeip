@@ -150,7 +150,15 @@ API_FETCH_TIMEOUT_SECONDS = env_int("API_FETCH_TIMEOUT_SECONDS", 10, 1, 60)
 API_SOURCE_DEADLINE_SECONDS = env_int("API_SOURCE_DEADLINE_SECONDS", 10, 2, 30)
 OPENVPN_TEST_TIMEOUT_SECONDS = env_int("OPENVPN_TEST_TIMEOUT_SECONDS", 35, 1)
 MANUAL_TEST_NODE_LIMIT = env_int("MANUAL_TEST_NODE_LIMIT", 5, 1, 20)
-NODE_PROBE_WORKERS = env_int("NODE_PROBE_WORKERS", 5, 1, 20)
+NODE_PROBE_WORKERS = env_int("NODE_PROBE_WORKERS", 8, 1, 20)
+# 探测加速（2026-12-15）：死节点先 TCP 端口快筛（2 秒、高并发纯 socket，
+# 不起 OpenVPN 进程），活的再隧道探测且超时 12s→8s；历史节点每轮只
+# 分片探测一部分，不再每 21 分钟全量重测拖满一小时。
+PROBE_OPENVPN_TIMEOUT_SECONDS = env_int("PROBE_OPENVPN_TIMEOUT_SECONDS", 8, 3, 30)
+PORT_PRESCREEN_TIMEOUT_SECONDS = env_int("PORT_PRESCREEN_TIMEOUT_SECONDS", 2, 1, 10)
+PORT_PRESCREEN_WORKERS = env_int("PORT_PRESCREEN_WORKERS", 32, 1, 64)
+HISTORY_PROBE_PER_CYCLE = env_int("HISTORY_PROBE_PER_CYCLE", 60, 1, 600)
+HISTORY_REPROBE_SECONDS = env_int("HISTORY_REPROBE_SECONDS", 6 * 3600, 300)
 PROXY_FAILURE_THRESHOLD = env_int("PROXY_FAILURE_THRESHOLD", 3, 1, 10)
 SWITCH_PREFLIGHT_MAX_AGE_SECONDS = env_int("SWITCH_PREFLIGHT_MAX_AGE_SECONDS", 180, 0, 3600)
 OPENVPN_CMD = os.environ.get("OPENVPN_CMD", "openvpn")
@@ -1975,6 +1983,68 @@ def is_systemic_probe_failure(message: Any) -> bool:
         )
     )
 
+def _mem_available_mb() -> int:
+    try:
+        for line in Path("/proc/meminfo").read_text().splitlines():
+            if line.startswith("MemAvailable:"):
+                return int(line.split()[1]) // 1024
+    except Exception:
+        pass
+    return 0
+
+
+def probe_worker_count(requested: int | None = None) -> int:
+    """隧道探测并发：默认 8，每个 OpenVPN 进程约 10MB RSS；
+    可用内存低时自动降档护小机器。"""
+    count = requested or NODE_PROBE_WORKERS
+    avail = _mem_available_mb()
+    if avail and avail < 200:
+        count = min(count, 3)
+    elif avail and avail < 350:
+        count = min(count, 5)
+    return max(1, count)
+
+
+def node_proto(node: dict[str, Any]) -> str:
+    proto = str(node.get("proto") or "").lower()
+    if proto in ("tcp", "udp"):
+        return proto
+    for line in str(node.get("config_text") or "").splitlines():
+        if line.startswith("proto "):
+            return "tcp" if "tcp" in line else "udp"
+        if line.startswith("remote ") and line.rstrip().endswith("tcp"):
+            return "tcp"
+    return "udp"
+
+
+def port_prescreen(node: dict[str, Any]) -> tuple[bool, int, str]:
+    """TCP 节点先连端口快筛：死节点 2 秒判死，不起 OpenVPN 进程。
+    UDP 无可靠快筛（ICMP 不可达常被过滤），直接放行隧道探测。"""
+    if node_proto(node) != "tcp":
+        return True, 0, ""
+    host = str(node.get("remote_host") or node.get("ip") or "")
+    port = parse_int(node.get("remote_port"))
+    if not host or not port:
+        return True, 0, ""
+    started = time.time()
+    try:
+        with socket.create_connection(
+                (host, port), timeout=PORT_PRESCREEN_TIMEOUT_SECONDS):
+            return True, max(1, int((time.time() - started) * 1000)), ""
+    except OSError as exc:
+        return False, 0, f"端口快筛未通过（{host}:{port} {exc}），未做隧道探测"
+
+
+def prescreen_batch(nodes: list[dict[str, Any]]) -> dict[str, tuple[bool, int, str]]:
+    """高并发纯 socket 快筛一批节点，内存占用可忽略。"""
+    if not nodes:
+        return {}
+    workers = min(PORT_PRESCREEN_WORKERS, len(nodes))
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+        results = list(pool.map(port_prescreen, nodes))
+    return {n["id"]: r for n, r in zip(nodes, results)}
+
+
 def probe_candidate(n_info: dict[str, Any]) -> dict[str, Any]:
     node_id = n_info["id"]
     config_text = n_info.get("config_text") or ""
@@ -1994,12 +2064,26 @@ def probe_candidate(n_info: dict[str, Any]) -> dict[str, Any]:
             "probed_at": time.time(),
         }
 
-    latency = vpn_utils.ping_latency_ms(h, p)
+    prescreen_ok, prescreen_latency, prescreen_msg = port_prescreen(n_info)
+    if not prescreen_ok:
+        try:
+            temp_path.unlink(missing_ok=True)
+        except Exception:
+            pass
+        return {
+            "id": node_id, "ip": n_info.get("ip") or h,
+            "remote_host": h, "remote_port": p, "latency_ms": 0,
+            "probe_status": "unavailable", "probe_message": prescreen_msg,
+            "probed_at": time.time(),
+        }
+    # 不再单独 ping（死节点两次 ping+TCP 探测白耗数秒）：TCP 用快筛
+    # 连接耗时，UDP 用节点公布 ping，隧道通了才是真可用。
+    latency = prescreen_latency or parse_int(n_info.get("ping"))
     tun_idx = None
     try:
         tun_idx = get_free_test_index()
         dev_name = f"tun{tun_idx}"
-        ok, message, _ = run_openvpn_until_ready(str(temp_path), keep_alive=False, route_nopull=True, timeout=12, dev=dev_name)
+        ok, message, _ = run_openvpn_until_ready(str(temp_path), keep_alive=False, route_nopull=True, timeout=PROBE_OPENVPN_TIMEOUT_SECONDS, dev=dev_name)
     finally:
         if tun_idx is not None:
             release_test_index(tun_idx)
@@ -2022,10 +2106,35 @@ def probe_candidate(n_info: dict[str, Any]) -> dict[str, Any]:
 
 def test_multiple_nodes(node_ids: list[str], *, workers: int | None = None) -> list[dict[str, Any]]:
     # Only mark a row as testing when a worker is actually available for it.
-    remaining = iter(dict.fromkeys(node_ids))
+    ordered_ids = list(dict.fromkeys(node_ids))
     results: list[dict[str, Any]] = []
+    # 第一阶段：TCP 端口快筛（32 并发纯 socket），死节点秒判，
+    # 只有端口活的才进第二阶段隧道探测。
+    with lock:
+        _by_id = {n["id"]: n for n in read_nodes()}
+    _candidates = [_by_id[i] for i in ordered_ids
+                   if i in _by_id and i != connecting_node_id
+                   and not (i == active_openvpn_node_id
+                            and active_openvpn_running())]
+    _screen = prescreen_batch(_candidates)
+    _dead = {i: r for i, r in _screen.items() if not r[0]}
+    if _dead:
+        with lock:
+            _nodes = read_nodes()
+            for _n in _nodes:
+                if _n["id"] in _dead:
+                    _n.update(probe_status="unavailable",
+                              probe_message=_dead[_n["id"]][2],
+                              latency_ms=0, probed_at=time.time(),
+                              active=False)
+            write_json(NODES_FILE, sort_all_nodes(_nodes))
+        for _i, _r in _dead.items():
+            results.append(dict(id=_i, probe_status="unavailable",
+                                probe_message=_r[2], latency_ms=0,
+                                probed_at=time.time()))
+    remaining = iter(i for i in ordered_ids if i not in _dead)
     system_error = ""
-    worker_count = workers or NODE_PROBE_WORKERS
+    worker_count = probe_worker_count(workers)
     with concurrent.futures.ThreadPoolExecutor(max_workers=worker_count) as pool:
         pending: dict[concurrent.futures.Future, str] = {}
         while True:
@@ -2633,7 +2742,19 @@ def maintain_valid_nodes(force: bool = False, *, startup_preference: str | None 
                 node.update(active=False, probe_status="not_checked", probe_message="", probed_at=0, latency_ms=0)
                 merged[nid] = node
             write_json(NODES_FILE, sort_all_nodes(list(merged.values())))
-            queue = sorted((n for nid, n in merged.items() if nid not in protected),
+            _all = [n for nid, n in merged.items() if nid not in protected]
+            _live = [n for n in _all if n.get("source") != "history"]
+            # 历史节点分片：只测没测过/结果过期（>6 小时）的，每轮封顶，
+            # 其余保留上次结果后台慢慢轮，不阻塞面板与实时节点。
+            _now = time.time()
+            _hist = [n for n in _all if n.get("source") == "history"
+                     and (previous.get(n["id"], {}).get("probe_status")
+                          in ("not_checked", "testing", "", None)
+                          or _now - float(previous.get(n["id"], {})
+                                          .get("probed_at") or 0)
+                          > HISTORY_REPROBE_SECONDS)]
+            _hist.sort(key=lambda n: -parse_int(n.get("last_seen")))
+            queue = sorted(_live + _hist[:HISTORY_PROBE_PER_CYCLE],
                            key=lambda n: (previous.get(n["id"], {}).get("probe_status") != "available", probe_priority_key(n)))
             set_state(scan_phase="testing", scan_message="正在后台逐个检测节点")
         ip_enrichment_wakeup.set()
