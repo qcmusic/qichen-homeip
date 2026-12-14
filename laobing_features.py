@@ -466,28 +466,100 @@ def system_status():
             "panel_rss_mb": rss, "cpus": os.cpu_count()}
 
 
-_seed_cache = {"mtime": 0, "stats": None}
+_seed_cache = {"mtime": 0, "stats": None, "countries": None,
+               "country_code": "", "country_nodes": None}
 
 
-def _seed_stats(data_dir):
-    """种子历史池统计（安装时导入 data/seed_pool.json.gz）。
+def _seed_pool_path(data_dir):
+    return Path(data_dir) / "seed_pool.json.gz"
 
-    只读统计不载入节点列表，护小内存；按 mtime 缓存。"""
-    p = Path(data_dir) / "seed_pool.json.gz"
+
+def _seed_aggregates(data_dir):
+    """种子历史池统计 + 按国家计数（安装时导入 data/seed_pool.json.gz）。
+
+    只缓存小聚合（统计/国家计数），整池载入后立即释放，护小内存；
+    按 mtime 缓存，种子随更新合并后自动失效。"""
+    p = _seed_pool_path(data_dir)
     try:
         mtime = p.stat().st_mtime
     except OSError:
-        return None
+        return None, None
     if _seed_cache["stats"] is not None and _seed_cache["mtime"] == mtime:
-        return _seed_cache["stats"]
+        return _seed_cache["stats"], _seed_cache["countries"]
     try:
         import laobing_seed as seed
-        stats = seed.pool_stats(seed.load_pool(p))
+        pool = seed.load_pool(p)
+        stats = seed.pool_stats(pool)
+        now = int(time.time())
+        by_country = {}
+        for n in pool:
+            code = str(n.get("country") or "").strip().upper()
+            if not re.fullmatch(r"[A-Z]{2}", code):
+                continue
+            item = by_country.setdefault(
+                code, {"code": code, "count": 0, "recent24": 0,
+                       "residential": 0})
+            item["count"] += 1
+            if now - int(n.get("last_seen") or 0) < 86400:
+                item["recent24"] += 1
+            if n.get("ip_type") == "residential":
+                item["residential"] += 1
+        countries = sorted(by_country.values(),
+                           key=lambda x: (-x["count"], x["code"]))
+        del pool
     except Exception:
-        return None
-    _seed_cache.update(mtime=mtime, stats=stats)
+        return None, None
+    _seed_cache.update(mtime=mtime, stats=stats, countries=countries,
+                       country_code="", country_nodes=None)
     malloc_trim()
-    return stats
+    return stats, countries
+
+
+def _seed_stats(data_dir):
+    return _seed_aggregates(data_dir)[0]
+
+
+def seed_countries(data_dir):
+    """历史池各国端点数，供国家筛选列出实时源没有的国家。"""
+    return _seed_aggregates(data_dir)[1] or []
+
+
+def seed_country_nodes(data_dir, code, limit=300):
+    """按国家懒加载历史节点：只载该国、只缓存最近选的一国。
+
+    排序：近 24 小时见过优先 → 住宅优先 → 最近见过 → 分数高，
+    探测队列直接按此序取前 N，活节点概率最高。"""
+    code = str(code or "").strip().upper()
+    if not re.fullmatch(r"[A-Z]{2}", code):
+        return []
+    p = _seed_pool_path(data_dir)
+    try:
+        mtime = p.stat().st_mtime
+    except OSError:
+        return []
+    if (_seed_cache["country_nodes"] is not None
+            and _seed_cache["mtime"] == mtime
+            and _seed_cache["country_code"] == code):
+        return list(_seed_cache["country_nodes"][:limit])
+    try:
+        import laobing_seed as seed
+        pool = seed.load_pool(p)
+    except Exception:
+        return []
+    now = int(time.time())
+    rows = [n for n in pool
+            if str(n.get("country") or "").strip().upper() == code
+            and n.get("ip") and n.get("port")]
+    del pool
+    rows.sort(key=lambda n: (
+        0 if now - int(n.get("last_seen") or 0) < 86400 else 1,
+        0 if n.get("ip_type") == "residential" else 1,
+        -int(n.get("last_seen") or 0),
+        -int(n.get("score") or 0)))
+    rows = rows[:max(limit, 300)]
+    _seed_cache.update(mtime=mtime, country_code=code, country_nodes=rows)
+    malloc_trim()
+    return list(rows[:limit])
 
 
 def pool_tiers(nodes, data_dir=None):

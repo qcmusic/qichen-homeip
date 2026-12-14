@@ -66,13 +66,57 @@ def check_main(data_dir: Path, version: str) -> dict[str, Any]:
     }
 
 
-def _status(data_dir: Path, state: str, detail: str = "") -> None:
+STEP_PERCENT = {"starting": 2, "downloading": 15, "verifying": 35,
+                "installing": 50, "seed": 62, "restarting": 75,
+                "waiting": 85, "probing": 95, "rolling_back": 85,
+                "done": 100, "error": 0}
+
+
+def _status(data_dir: Path, state: str, detail: str = "",
+            percent: int | None = None) -> None:
+    if percent is None:
+        percent = STEP_PERCENT.get(state, 0)
     try:
         (data_dir / "update_status.json").write_text(
-            json.dumps({"state": state, "detail": detail, "at": int(time.time())},
+            json.dumps({"state": state, "detail": detail,
+                        "percent": percent, "at": int(time.time())},
                        ensure_ascii=False), encoding="utf-8")
     except OSError:
         pass
+
+
+def merge_seed(app_dir: Path, data_dir: Path) -> int:
+    """种子快照随更新分发：新版 seed 合并进 data 种子池（保留本机
+    已积累端点与探测状态），返回合并后总端点数，失败返回 0 不挡更新。"""
+    src_seed = app_dir / "seed" / "seed_pool.json"
+    dest = data_dir / "seed_pool.json.gz"
+    if not src_seed.is_file():
+        return 0
+    try:
+        sys.path.insert(0, str(app_dir))
+        import laobing_seed as seed
+        incoming = seed.load_pool(src_seed)
+        local = seed.load_pool(dest) if dest.is_file() else []
+        merged = seed.merge_pool(local, incoming)
+        tmp = dest.with_suffix(".gz.tmp")
+        seed.save_pool(merged, tmp)
+        os.replace(tmp, dest)
+        return len(merged)
+    except Exception:
+        return 0
+
+
+def _probe_latency(ui_port: int) -> int:
+    start = time.time()
+    try:
+        req = urllib.request.Request(f"http://127.0.0.1:{ui_port}/")
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            resp.read(64)
+    except urllib.error.HTTPError:
+        pass
+    except OSError:
+        return 0
+    return max(1, int((time.time() - start) * 1000))
 
 
 def _restart() -> None:
@@ -140,7 +184,12 @@ def apply_update(app_dir: Path, data_dir: Path, sha: str, ui_port: int = 8787) -
         (data_dir / "laobing_build.json").write_text(json.dumps(
             {"commit": sha, "channel": "main", "updated_at": int(time.time())}),
             encoding="utf-8")
+        _status(data_dir, "seed", sha[:7])
+        seed_total = merge_seed(app_dir, data_dir)
+        _status(data_dir, "restarting",
+                f"种子池 {seed_total} 端点" if seed_total else sha[:7])
         _restart()
+        _status(data_dir, "waiting", sha[:7])
         if not _healthy(ui_port):
             _status(data_dir, "rolling_back", sha[:7])
             failed = home / f"app.failed-{stamp}"
@@ -148,7 +197,10 @@ def apply_update(app_dir: Path, data_dir: Path, sha: str, ui_port: int = 8787) -
             os.replace(backup, app_dir)
             _restart()
             raise RuntimeError("新版面板健康检查未通过，已回滚旧版")
-        _status(data_dir, "done", sha[:7])
+        _status(data_dir, "probing", sha[:7])
+        latency = _probe_latency(ui_port)
+        _status(data_dir, "done",
+                f"{sha[:7]} · 面板响应 {latency}ms" if latency else sha[:7])
     except Exception as exc:
         _status(data_dir, "error", str(exc))
         raise

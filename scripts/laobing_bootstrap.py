@@ -119,14 +119,11 @@ def main():
         import laobing_seed as seed
         pool = seed.load_pool(args.seed)
         dest = data / "seed_pool.json.gz"
-        if not dest.exists():
-            import gzip as _gz
-            raw = Path(args.seed).read_bytes()
-            if raw[:2] == b"\x1f\x8b":
-                dest.write_bytes(raw)
-            else:
-                dest.write_bytes(_gz.compress(raw))
-        summary["seed"] = seed.pool_stats(pool)
+        # 重跑安装也合并新种子（保留本机已积累端点），种子随更新分发
+        local = seed.load_pool(dest) if dest.exists() else []
+        merged = seed.merge_pool(local, pool)
+        seed.save_pool(merged, dest)
+        summary["seed"] = seed.pool_stats(merged)
     print(json.dumps(summary, ensure_ascii=False))
 
 

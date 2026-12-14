@@ -2479,6 +2479,120 @@ def first_connection_loop() -> None:
             log_to_json("ERROR", "VPN", f"自动连接失败：{exc}")
 
 
+
+_config_template_cache = ""
+
+def _config_template() -> str:
+    """VPNGate 全网共用同一套 ca/cert/key（实测 100/100 一致），
+    历史节点只有元数据，凭模板换 remote/proto 即可重构完整配置。"""
+    global _config_template_cache
+    if _config_template_cache:
+        return _config_template_cache
+    for node in read_nodes():
+        if node.get("config_text"):
+            _config_template_cache = node["config_text"]
+            return _config_template_cache
+    rows = parse_vpngate_rows(read_snapshot_file(BUNDLED_SNAPSHOT_FILE))
+    _config_template_cache = snapshot_utils.validate_openvpn_config(
+        decode_config(rows[0].get("OpenVPN_ConfigData_Base64", "")))
+    return _config_template_cache
+
+
+def _history_node(meta: dict[str, Any]) -> dict[str, Any] | None:
+    ip = str(meta.get("ip") or "")
+    port = parse_int(meta.get("port"))
+    code = str(meta.get("country") or "").strip().upper()
+    proto = str(meta.get("proto") or "tcp").lower()
+    if proto not in ("tcp", "udp"):
+        proto = "tcp"
+    if not ip or not (1 <= port <= 65535) or not re.fullmatch(r"[A-Z]{2}", code):
+        return None
+    lines = []
+    for line in _config_template().splitlines():
+        if line.startswith("remote "):
+            lines.append(f"remote {ip} {port}")
+        elif line.startswith("proto "):
+            lines.append(f"proto {proto}")
+        else:
+            lines.append(line)
+    try:
+        config_text = snapshot_utils.validate_openvpn_config(
+            "\n".join(lines) + "\n")
+    except Exception:
+        return None
+    country_long = str(meta.get("country_long") or code)
+    country_zh = vpn_utils.COUNTRY_TRANSLATIONS.get(
+        country_long, vpn_utils.COUNTRY_TRANSLATIONS.get(
+            country_long.strip(), country_long))
+    node_id = safe_name("_".join([code, ip, str(port), proto]))
+    return {
+        "id": node_id, "country": country_zh, "country_short": code,
+        "host_name": meta.get("host", ""), "ip": ip,
+        "score": parse_int(meta.get("score")),
+        "ping": parse_int(meta.get("ping")),
+        "speed": parse_int(meta.get("speed")),
+        "sessions": parse_int(meta.get("sessions")),
+        "owner": meta.get("isp", ""), "isp": meta.get("isp", ""),
+        "asn": meta.get("asn", ""), "as_name": "", "location": "",
+        "ip_type": meta.get("ip_type", ""), "quality": "",
+        "latency_ms": 0, "config_file": str(CONFIG_DIR / f"{node_id}.ovpn"),
+        "config_text": config_text, "proto": proto,
+        "remote_host": ip, "remote_port": port,
+        "fetched_at": time.time(), "probe_status": "not_checked",
+        "probe_message": "历史池节点，待探测", "probed_at": 0,
+        "source": "history", "last_seen": parse_int(meta.get("last_seen")),
+        "seen_count": parse_int(meta.get("seen_count")) or 1,
+    }
+
+
+_history_probe_lock = threading.Lock()
+
+def load_history_country(code: str, probe_top: int = 30) -> dict[str, Any]:
+    """选定国家时把历史池该国节点懒加载进节点列表，并优先探测
+    近 24 小时见过的住宅节点（排序已在 seed_country_nodes 做）。"""
+    code = str(code or "").strip().upper()
+    metas = lb.seed_country_nodes(DATA_DIR, code, limit=300)
+    built = [n for n in (_history_node(m) for m in metas) if n]
+    with lock:
+        existing = {n["id"]: n for n in read_nodes()}
+        added = 0
+        for node in built:
+            if node["id"] not in existing:
+                existing[node["id"]] = node
+                added += 1
+        # 历史节点总量封顶，护小内存/磁盘：可用与近探测优先保留
+        history = [n for n in existing.values() if n.get("source") == "history"]
+        if len(history) > 600:
+            history.sort(key=lambda n: (
+                n.get("probe_status") != "available",
+                -parse_int(n.get("last_seen"))))
+            for node in history[600:]:
+                if node["id"] != active_openvpn_node_id:
+                    existing.pop(node["id"], None)
+        write_json(NODES_FILE, sort_all_nodes(list(existing.values())))
+    notify_node_changes()
+    probe_ids = [n["id"] for n in built[:probe_top]
+                 if existing.get(n["id"], {}).get("probe_status")
+                 in ("not_checked", "unavailable", "")]
+    probing = 0
+    if probe_ids and _history_probe_lock.acquire(blocking=False):
+        probing = len(probe_ids)
+        def _probe() -> None:
+            try:
+                if maintenance_lock.acquire(timeout=900):
+                    try:
+                        test_multiple_nodes(probe_ids)
+                    finally:
+                        maintenance_lock.release()
+                        notify_node_changes()
+            finally:
+                _history_probe_lock.release()
+        threading.Thread(target=_probe, name="history-probe",
+                         daemon=True).start()
+    return {"ok": True, "country": code, "history_total": len(built),
+            "added": added, "probing": probing}
+
+
 def maintain_valid_nodes(force: bool = False, *, startup_preference: str | None = None) -> str:
     ensure_dirs()
     if not maintenance_lock.acquire(blocking=False):
@@ -2504,6 +2618,10 @@ def maintain_valid_nodes(force: bool = False, *, startup_preference: str | None 
             live_id = active_openvpn_node_id if active_openvpn_running() else ""
             protected = {live_id, connecting_node_id, seed_id} - {""}
             merged = {nid: previous[nid] for nid in protected if nid in previous}
+            # 历史池节点跨周期保留（选国家懒加载进来的），不被实时源冲掉
+            for nid, node in previous.items():
+                if node.get("source") == "history" and nid not in merged:
+                    merged[nid] = node
             for node in candidates:
                 nid = node["id"]
                 if nid in merged:
@@ -3600,6 +3718,19 @@ INDEX_HTML = r"""<!doctype html>
       color: #34d399;
       background: rgba(16, 185, 129, 0.08);
     }
+    .update-progress { margin: 8px 6px 0; }
+    .update-progress-bar { height: 10px; border-radius: 5px; overflow: hidden;
+      background: rgba(148,163,184,.25); }
+    .update-progress-fill { height: 100%; width: 0; border-radius: 5px;
+      background: linear-gradient(90deg,#2563eb,#16a34a);
+      transition: width .6s ease; }
+    .update-progress-pct { font-size: 12px; color: var(--text-secondary);
+      margin: 4px 0 6px; }
+    .update-steps { list-style: none; margin: 0; padding: 0;
+      font-size: 13px; color: var(--text-secondary); }
+    .update-steps li { padding: 2px 0; }
+    .update-steps li.done { color: #16a34a; }
+    .update-steps li.doing { color: #2563eb; font-weight: 700; }
     .update-check-status.error {
       border-color: rgba(244, 63, 94, 0.3);
       color: #fb7185;
@@ -4257,6 +4388,11 @@ INDEX_HTML = r"""<!doctype html>
       <button id="check_update_btn" type="button" onclick="checkForUpdate(event)">检测更新</button>
       <button id="apply_update_btn" type="button" onclick="applyUpdate(event)" hidden>一键更新</button>
       <div id="update_check_status" class="update-check-status" role="status" hidden></div>
+      <div id="update_progress" class="update-progress" hidden>
+        <div class="update-progress-bar"><div id="update_progress_fill" class="update-progress-fill"></div></div>
+        <div id="update_progress_pct" class="update-progress-pct">0%</div>
+        <ul id="update_steps" class="update-steps"></ul>
+      </div>
       <p style="font-size:13px;opacity:.8">基于开源上游 OpenMili/aimili-vpngate（GPL-3.0）二次开发，保留署名与许可证。仓库：<a href="https://github.com/zjh012600/laobing-homeip" target="_blank" rel="noopener">github.com/zjh012600/laobing-homeip</a>。</p>
     </div>
   </div>
@@ -4673,6 +4809,7 @@ setInterval(()=>{ if(!document.hidden) lbLoad(true); },15000);
 </main>
 <script>
 let nodes=[], state={}, testingNodeIds = new Set();
+let seedCountries = [];
 const favoriteRequestIds = new Set();
 let disconnectInFlight = false;
 let currentPage = 1;
@@ -4946,6 +5083,14 @@ function updateCountryFilter() {
     current.count += 1;
     countries.set(code, current);
   });
+  // 历史池国家也列出来（实时源没有的国家靠懒加载进列表）
+  seedCountries.forEach(item => {
+    const code = String(item.code || "").toUpperCase();
+    if (!/^[A-Z]{2}$/.test(code)) return;
+    const current = countries.get(code) || { code, name: code, count: 0 };
+    current.count = Math.max(current.count, Number(item.count) || 0);
+    countries.set(code, current);
+  });
   listCountries.forEach(code => {
     if (!countries.has(code)) {
       countries.set(code, { code, name: code, count: 0 });
@@ -5003,6 +5148,27 @@ function toggleListCountry(input) {
   currentPage = 1;
   updateCountryFilterLabel();
   render();
+  if (input.checked) loadHistoryCountry(code);
+}
+
+const historyLoading = new Set();
+async function loadHistoryCountry(code) {
+  if (historyLoading.has(code)) return;
+  historyLoading.add(code);
+  try {
+    const response = await fetchWithTimeout(
+      "./api/history_nodes?country=" + encodeURIComponent(code),
+      { cache: "no-store" }, 60000);
+    const result = await readJsonResponse(response, "历史节点载入失败");
+    if (result.ok) {
+      setText($("scan_note"),
+        `已载入 ${code} 历史节点 ${result.history_total} 个` +
+        (result.probing ? `，优先探测近24小时的 ${result.probing} 个…` : ""));
+      $("scan_note").hidden = false;
+      await load();
+    }
+  } catch (e) { console.error("历史节点载入失败", e); }
+  finally { historyLoading.delete(code); }
 }
 
 function clearCountryFilter(event) {
@@ -5208,7 +5374,9 @@ function updateNodeRow(row, node) {
   setText(badge, node.active ? "首发" : pending ? "切换中"
     : node.id === lu.cold ? "替补"
     : (lu.pre && lu.pre.has(node.id)) ? "预备队" : translateStatus(status));
-  setHtmlIfChanged(row.querySelector(".node-iptype"), lbIpTypeBadge(node.ip_type));
+  setHtmlIfChanged(row.querySelector(".node-iptype"),
+    lbIpTypeBadge(node.ip_type) +
+    (node.source === "history" ? ' <span class="lb-badge lb-yellow">历史</span>' : ""));
   setHtmlIfChanged(row.querySelector(".node-purity"),
     (node.active || node.probe_status === "available" || node.purity?.score != null)
       ? lbPurityBadge(node.purity) : lbPurityBadge(null));
@@ -5391,6 +5559,7 @@ async function fetchNodesSnapshot(watch = false) {
 
 function applyNodesSnapshot(data) {
   snapshotRevision = data.revision || "";
+  if (Array.isArray(data.seed_countries)) seedCountries = data.seed_countries;
   const nextNodes = Array.isArray(data && data.nodes) ? data.nodes : [];
   const nextState = data && data.state ? data.state : {};
   const signature = JSON.stringify([nextNodes, nextState]);
@@ -5626,6 +5795,28 @@ async function checkForUpdate(event) {
   }
 }
 
+const UPDATE_STEPS = [
+  ["downloading", "拉代码"], ["verifying", "校验"], ["installing", "安装"],
+  ["seed", "合并种子池"], ["restarting", "重启服务"],
+  ["waiting", "等待恢复"], ["probing", "测延时"], ["done", "完成"],
+];
+function renderUpdateProgress(status) {
+  const box = $("update_progress");
+  if (!box) return;
+  box.hidden = false;
+  const pct = Math.max(0, Math.min(100, Number(status.percent) || 0));
+  $("update_progress_fill").style.width = pct + "%";
+  setText($("update_progress_pct"),
+    pct + "%" + (status.detail ? " · " + status.detail : ""));
+  const idx = UPDATE_STEPS.findIndex(([key]) => key === status.state);
+  $("update_steps").innerHTML = UPDATE_STEPS.map(([key, label], i) => {
+    const cls = status.state === "done" || i < idx ? "done"
+      : i === idx ? "doing" : "";
+    const mark = cls === "done" ? "✓" : cls === "doing" ? "◌" : "○";
+    return `<li class="${cls}">${mark} ${label}</li>`;
+  }).join("");
+}
+
 async function applyUpdate(event) {
   if (event) event.stopPropagation();
   const applyBtn = $("apply_update_btn");
@@ -5634,27 +5825,36 @@ async function applyUpdate(event) {
   applyBtn.disabled = true;
   statusBox.hidden = false;
   statusBox.className = "update-check-status";
-  statusBox.textContent = "正在下载更新，面板重启后自动恢复，请稍候...";
+  statusBox.textContent = "正在更新，面板重启后自动恢复，请稍候...";
+  renderUpdateProgress({ state: "downloading", percent: 5 });
   try {
     const response = await fetchWithTimeout("./api/laobing/apply_update", { method: "POST", cache: "no-store" }, 25000);
     const result = await readJsonResponse(response, "更新启动失败");
     if (!response.ok || !result.ok) throw new Error(result.error || "更新启动失败");
   } catch (error) {
-    // 面板可能已在重启，继续轮询恢复
+    // 面板可能已在重启，继续轮询进度
   }
-  for (let i = 0; i < 60; i++) {
-    await new Promise(r => setTimeout(r, 3000));
+  for (let i = 0; i < 90; i++) {
+    await new Promise(r => setTimeout(r, 2000));
     try {
-      const r = await fetchWithTimeout("./api/check_update", { cache: "no-store" }, 8000);
-      const result = await readJsonResponse(r, "");
-      if (r.ok && result.ok && !result.update_available) {
-        statusBox.className = "update-check-status current";
-        statusBox.textContent = `更新完成，已是最新版 (${result.latest_commit_short})。刷新页面生效。`;
-        applyBtn.hidden = true;
-        return;
+      const r = await fetchWithTimeout("./api/laobing/update_status", { cache: "no-store" }, 8000);
+      const status = await readJsonResponse(r, "");
+      if (r.ok && status && status.state) {
+        renderUpdateProgress(status);
+        if (status.state === "done") {
+          statusBox.className = "update-check-status current";
+          statusBox.textContent = `更新完成 (${status.detail || ""})。刷新页面生效。`;
+          applyBtn.hidden = true;
+          return;
+        }
+        if (status.state === "error") {
+          statusBox.className = "update-check-status error";
+          statusBox.textContent = "更新失败：" + (status.detail || "未知错误");
+          applyBtn.disabled = false;
+          return;
+        }
       }
-      if (r.ok && result.ok) statusBox.textContent = "面板已恢复，正在确认版本...";
-    } catch (e) { /* 重启中 */ }
+    } catch (e) { /* 重启中，进度条保持 */ }
   }
   statusBox.className = "update-check-status error";
   statusBox.textContent = "更新仍在进行或已回滚，请稍后刷新页面再检测更新。";
@@ -6766,7 +6966,20 @@ class Handler(BaseHTTPRequestHandler):
                                       "level": p["level"]}
                 stripped_nodes.append(stripped)
             connection_state["valid_nodes"] = sum(n.get("probe_status") == "available" for n in nodes)
-            self.send_json({"nodes": stripped_nodes, "state": connection_state, "revision": revision})
+            self.send_json({"nodes": stripped_nodes, "state": connection_state,
+                            "revision": revision,
+                            "seed_countries": lb.seed_countries(DATA_DIR)})
+        elif effective_path == "/api/history_nodes":
+            code = urllib.parse.parse_qs(
+                urllib.parse.urlsplit(self.path).query).get("country", [""])[0]
+            try:
+                self.send_json(load_history_country(code))
+            except Exception as exc:
+                self.send_json({"ok": False, "error": str(exc)},
+                               HTTPStatus.INTERNAL_SERVER_ERROR)
+        elif effective_path == "/api/laobing/update_status":
+            status = read_json(DATA_DIR / "update_status.json", {})
+            self.send_json(status if isinstance(status, dict) else {})
         elif effective_path == "/api/check_update":
             try:
                 self.send_json(check_latest_release())
