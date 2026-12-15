@@ -2720,6 +2720,8 @@ def maintain_valid_nodes(force: bool = False, *, startup_preference: str | None 
         if not candidates:
             set_state(scan_phase="empty", scan_message="当前订阅范围没有候选节点")
             return "没有拉取到新节点"
+        # 实时节点回写历史池：总池/近24h 持续动态积累，不停在安装快照
+        lb.record_live_nodes(DATA_DIR, candidates)
 
         with lock:
             previous = {n["id"]: n for n in read_nodes()}

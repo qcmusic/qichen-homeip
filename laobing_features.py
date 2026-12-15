@@ -466,42 +466,63 @@ def system_status():
             "panel_rss_mb": rss, "cpus": os.cpu_count()}
 
 
-_seed_cache = {"mtime": 0, "stats": None, "countries": None,
-               "country_code": "", "country_nodes": None}
+_seed_cache = {"stamp": None, "stats": None, "countries": None,
+               "index": None, "country_code": "", "country_nodes": None}
+_seed_write_lock = threading.Lock()
 
 
 def _seed_pool_path(data_dir):
     return Path(data_dir) / "seed_pool.json.gz"
 
 
-def _seed_aggregates(data_dir):
-    """种子历史池统计 + 按国家计数（安装时导入 data/seed_pool.json.gz）。
+def _endpoint_key(ip, port, proto):
+    try:
+        port = int(port)
+    except (TypeError, ValueError):
+        port = None
+    return (str(ip or ""), port, str(proto or "udp").lower())
 
-    只缓存小聚合（统计/国家计数），整池载入后立即释放，护小内存；
-    按 mtime 缓存，种子随更新合并后自动失效。"""
+
+def _seed_aggregates(data_dir):
+    """种子历史池动态统计 + 按国家计数。
+
+    文件按 mtime_ns+size 缓存；seen_last_24h/recent24 不缓存结果，
+    每次按当前时间与 last_seen 重算，避免面板长驻后数字写死。
+    index 只留端点键->last_seen 与集合，供概览与本机实时节点去重合并，
+    整池载入后立即释放，护小内存。"""
     p = _seed_pool_path(data_dir)
     try:
-        mtime = p.stat().st_mtime
+        st = p.stat()
+        stamp = (st.st_mtime_ns, st.st_size)
     except OSError:
         return None, None
-    if _seed_cache["stats"] is not None and _seed_cache["mtime"] == mtime:
-        return _seed_cache["stats"], _seed_cache["countries"]
+    if _seed_cache["stats"] is not None and _seed_cache["stamp"] == stamp:
+        return _dynamic_seed_stats(), _dynamic_seed_countries()
     try:
         import laobing_seed as seed
         pool = seed.load_pool(p)
         stats = seed.pool_stats(pool)
-        now = int(time.time())
         by_country = {}
+        index = {"last_seen": {}, "ips": set(), "countries": set(),
+                 "residential_keys": set()}
         for n in pool:
+            key = _endpoint_key(n.get("ip"), n.get("port"), n.get("proto"))
+            last_seen = int(n.get("last_seen") or 0)
+            if key[0]:
+                index["last_seen"][key] = max(
+                    last_seen, index["last_seen"].get(key, 0))
+                index["ips"].add(key[0])
+                if n.get("ip_type") == "residential":
+                    index["residential_keys"].add(key)
             code = str(n.get("country") or "").strip().upper()
             if not re.fullmatch(r"[A-Z]{2}", code):
                 continue
+            index["countries"].add(code)
             item = by_country.setdefault(
                 code, {"code": code, "count": 0, "recent24": 0,
-                       "residential": 0})
+                       "residential": 0, "_last_seen": []})
             item["count"] += 1
-            if now - int(n.get("last_seen") or 0) < 86400:
-                item["recent24"] += 1
+            item["_last_seen"].append(last_seen)
             if n.get("ip_type") == "residential":
                 item["residential"] += 1
         countries = sorted(by_country.values(),
@@ -509,10 +530,34 @@ def _seed_aggregates(data_dir):
         del pool
     except Exception:
         return None, None
-    _seed_cache.update(mtime=mtime, stats=stats, countries=countries,
-                       country_code="", country_nodes=None)
+    _seed_cache.update(stamp=stamp, stats=stats, countries=countries,
+                       index=index, country_code="", country_nodes=None)
     malloc_trim()
-    return stats, countries
+    return _dynamic_seed_stats(), _dynamic_seed_countries()
+
+
+def _dynamic_seed_stats(now=None):
+    stats = dict(_seed_cache["stats"] or {})
+    if not stats:
+        return None
+    now = int(now or time.time())
+    last_seen = (_seed_cache["index"] or {}).get("last_seen", {})
+    stats["seen_last_24h"] = sum(
+        1 for ts in last_seen.values() if now - ts < 86400)
+    stats["seen_last_7d"] = sum(
+        1 for ts in last_seen.values() if now - ts < 7 * 86400)
+    return stats
+
+
+def _dynamic_seed_countries(now=None):
+    now = int(now or time.time())
+    out = []
+    for item in _seed_cache["countries"] or []:
+        row = {k: v for k, v in item.items() if not k.startswith("_")}
+        row["recent24"] = sum(
+            1 for ts in item.get("_last_seen", []) if now - ts < 86400)
+        out.append(row)
+    return out
 
 
 def _seed_stats(data_dir):
@@ -534,13 +579,16 @@ def seed_country_nodes(data_dir, code, limit=300):
         return []
     p = _seed_pool_path(data_dir)
     try:
-        mtime = p.stat().st_mtime
+        st = p.stat()
+        stamp = (st.st_mtime_ns, st.st_size)
     except OSError:
         return []
     if (_seed_cache["country_nodes"] is not None
-            and _seed_cache["mtime"] == mtime
+            and _seed_cache["stamp"] == stamp
             and _seed_cache["country_code"] == code):
         return list(_seed_cache["country_nodes"][:limit])
+    # 先刷新聚合缓存的 stamp/index，避免旧 stamp 误判
+    _seed_aggregates(data_dir)
     try:
         import laobing_seed as seed
         pool = seed.load_pool(p)
@@ -557,19 +605,70 @@ def seed_country_nodes(data_dir, code, limit=300):
         -int(n.get("last_seen") or 0),
         -int(n.get("score") or 0)))
     rows = rows[:max(limit, 300)]
-    _seed_cache.update(mtime=mtime, country_code=code, country_nodes=rows)
+    _seed_cache.update(stamp=stamp, country_code=code, country_nodes=rows)
     malloc_trim()
     return list(rows[:limit])
 
 
-def pool_tiers(nodes, data_dir=None):
+def record_live_nodes(data_dir, nodes, now=None):
+    """本机每轮实时拉到的节点回写历史池：更新 last_seen、积累新端点。
+
+    这样概览总池/近24h 是本机持续积累的动态数，不停在安装快照。
+    原子替换，失败不挡节点维护主流程，返回合并后总端点数。"""
+    if not data_dir or not nodes:
+        return 0
+    now = int(now or time.time())
+    rows = []
+    for n in nodes:
+        if n.get("source") == "history":
+            continue
+        ip = str(n.get("ip") or n.get("remote_host") or "")
+        code = str(n.get("country_short") or "").strip().upper()
+        if not ip or not re.fullmatch(r"[A-Z]{2}", code):
+            continue
+        rows.append({
+            "host": n.get("host_name", ""), "ip": ip, "country": code,
+            "country_long": n.get("country_long") or code,
+            "score": int(n.get("score") or 0),
+            "ping": int(n.get("ping") or 0),
+            "speed": int(n.get("speed") or 0),
+            "sessions": int(n.get("sessions") or 0),
+            "port": n.get("remote_port") or n.get("port"),
+            "proto": str(n.get("proto") or "udp").lower(),
+            "ip_type": n.get("ip_type") or "unknown",
+            "first_seen": now, "last_seen": now, "seen_count": 1,
+            "probe_state": "seed", "probe_failures": 0,
+        })
+    if not rows:
+        return 0
+    dest = _seed_pool_path(data_dir)
+    try:
+        import laobing_seed as seed
+        with _seed_write_lock:
+            local = seed.load_pool(dest) if dest.is_file() else []
+            merged = seed.merge_pool(local, rows)
+            tmp = dest.with_suffix(".gz.tmp")
+            seed.save_pool(merged, tmp)
+            os.replace(tmp, dest)
+            _seed_cache.update(stamp=None, stats=None, countries=None,
+                               index=None, country_code="",
+                               country_nodes=None)
+            return len(merged)
+    except Exception:
+        return 0
+
+
+def pool_tiers(nodes, data_dir=None, now=None):
     """节点池三档数字：总池 / 住宅预判定 / 当前可用。
 
-    总池 = 历史积累端点（种子池，失效降级不删，口径真实可查）；
-    当前可用 = 本机真实隧道验证通过。两者不混口径。"""
-    live_countries = {n.get("country") or n.get("country_code")
+    总池 = 历史池与本机实时节点按 ip:port:proto 去重合并；
+    近24h = 合并后 last_seen 在 24 小时内的端点（实时节点按
+    fetched_at/last_seen 计）。当前可用 = 本机真实隧道验证通过。"""
+    now = int(now or time.time())
+    live_countries = {str(n.get("country_short") or "").strip().upper()
                       for n in nodes
-                      if n.get("country") or n.get("country_code")}
+                      if re.fullmatch(r"[A-Z]{2}", str(
+                          n.get("country_short") or "").strip().upper())}
     residential = sum(1 for n in nodes
                       if str(n.get("ip_type", "")).lower() in
                       ("residential", "住宅", "mobile", "移动"))
@@ -577,14 +676,50 @@ def pool_tiers(nodes, data_dir=None):
                     if n.get("probe_status") == "available")
     seed_stats = _seed_stats(data_dir) if data_dir else None
     if seed_stats:
-        return {"total": seed_stats["total"],
-                "servers": seed_stats["servers"],
-                "countries": seed_stats["countries"],
-                "residential_classified":
-                    seed_stats["residential_classified"],
+        index = _seed_cache.get("index") or {}
+        seed_last = index.get("last_seen", {})
+        seed_ips = set(index.get("ips", set()))
+        seed_countries = set(index.get("countries", set()))
+        residential_keys = set(index.get("residential_keys", set()))
+        total = seed_stats["total"]
+        servers = seed_stats["servers"]
+        countries = seed_stats["countries"]
+        residential_classified = seed_stats["residential_classified"]
+        seen_keys = {k for k, ts in seed_last.items()
+                     if now - ts < 86400}
+        for n in nodes:
+            if n.get("source") == "history":
+                continue
+            key = _endpoint_key(n.get("ip") or n.get("remote_host"),
+                                n.get("remote_port") or n.get("port"),
+                                n.get("proto"))
+            if not key[0]:
+                continue
+            fetched = int(n.get("last_seen") or n.get("fetched_at")
+                          or now)
+            if key not in seed_last:
+                total += 1
+                if key[0] not in seed_ips:
+                    servers += 1
+                    seed_ips.add(key[0])
+                code = str(n.get("country_short") or "").strip().upper()
+                if re.fullmatch(r"[A-Z]{2}", code) \
+                        and code not in seed_countries:
+                    countries += 1
+                    seed_countries.add(code)
+                if str(n.get("ip_type", "")).lower() in (
+                        "residential", "住宅") \
+                        and key not in residential_keys:
+                    residential_classified += 1
+                    residential_keys.add(key)
+            if now - fetched < 86400:
+                seen_keys.add(key)
+        return {"total": total, "servers": servers,
+                "countries": countries,
+                "residential_classified": residential_classified,
                 "verified_residential": residential,
                 "available": available,
-                "seen_last_24h": seed_stats["seen_last_24h"],
+                "seen_last_24h": len(seen_keys),
                 "live_total": len(nodes)}
     return {"total": len(nodes), "servers": len(nodes),
             "countries": len(live_countries),

@@ -52,6 +52,44 @@ class SeedCountryTests(unittest.TestCase):
         self.assertEqual([], lb.seed_country_nodes(self.data, "USA"))
 
 
+class DynamicPoolStatsTests(unittest.TestCase):
+    def test_seen_24h_recomputed_and_live_union(self):
+        with tempfile.TemporaryDirectory() as td:
+            data = Path(td)
+            seed.save_pool([meta("1.1.1.1", last_seen=NOW - 90000),
+                            meta("2.2.2.2", country="JP")],
+                           data / "seed_pool.json.gz")
+            tiers = lb.pool_tiers([], data, now=NOW)
+            self.assertEqual((2, 1), (tiers["total"],
+                                      tiers["seen_last_24h"]))
+            # 时间推进后近24h 动态衰减，不吃缓存旧值
+            tiers = lb.pool_tiers([], data, now=NOW + 90000)
+            self.assertEqual(0, tiers["seen_last_24h"])
+            # 本机实时新端点去重合并进总池与近24h
+            live = [{"ip": "8.8.8.8", "remote_port": 1194,
+                     "proto": "udp", "country_short": "KR",
+                     "ip_type": "residential", "fetched_at": NOW,
+                     "probe_status": "available"}]
+            tiers = lb.pool_tiers(live, data, now=NOW)
+            self.assertEqual(3, tiers["total"])
+            self.assertEqual(3, tiers["countries"])
+            self.assertEqual(2, tiers["seen_last_24h"])
+
+    def test_record_live_updates_last_seen_and_total(self):
+        with tempfile.TemporaryDirectory() as td:
+            data = Path(td)
+            seed.save_pool([meta("1.1.1.1", last_seen=NOW - 90000)],
+                           data / "seed_pool.json.gz")
+            live = [{"ip": "1.1.1.1", "remote_port": 443,
+                     "proto": "tcp", "country_short": "US"},
+                    {"ip": "8.8.8.8", "remote_port": 1194,
+                     "proto": "udp", "country_short": "KR"}]
+            self.assertEqual(2, lb.record_live_nodes(data, live, now=NOW))
+            tiers = lb.pool_tiers([], data, now=NOW)
+            self.assertEqual((2, 2), (tiers["total"],
+                                      tiers["seen_last_24h"]))
+
+
 class MergeSeedTests(unittest.TestCase):
     def test_merge_keeps_local_and_adds_new(self):
         with tempfile.TemporaryDirectory() as td:
