@@ -1,5 +1,6 @@
 import gzip
 import json
+import os
 import sys
 import tempfile
 import time
@@ -10,6 +11,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import laobing_features as lb
 import laobing_seed as seed
 import laobing_update as upd
+
+# 测试不吃仓库随包种子（7,561 端点），自愈合并单独用假种子测
+os.environ["LAOBING_BUNDLED_SEED"] = "/nonexistent/seed_pool.json"
 
 NOW = int(time.time())
 
@@ -104,6 +108,33 @@ class MergeSeedTests(unittest.TestCase):
             self.assertEqual(2, total)
             ips = {n["ip"] for n in seed.load_pool(data / "seed_pool.json.gz")}
             self.assertEqual({"1.1.1.1", "9.9.9.9"}, ips)
+
+    def test_bundled_seed_self_heal_after_update(self):
+        # 东京机场景：旧版 worker 更新没执行种子合并，data 仍是旧池，
+        # 新版面板首次统计应自愈合并随包种子，且只合并一次
+        with tempfile.TemporaryDirectory() as td:
+            home = Path(td)
+            data = home / "data"
+            data.mkdir()
+            seed.save_pool([meta("1.1.1.1", last_seen=NOW - 90000)],
+                           data / "seed_pool.json.gz")
+            bundled = home / "seed_pool.json"
+            bundled.write_text(json.dumps(
+                [meta("1.1.1.1"), meta("9.9.9.9", country="JP"),
+                 meta("8.8.8.8", country="KR")]))
+            lb._seed_cache["bundled_checked"] = None
+            total = lb.ensure_bundled_seed_merged(data, bundled)
+            self.assertEqual(3, total)
+            tiers = lb.pool_tiers([], data, now=NOW)
+            self.assertEqual((3, 3, 3), (tiers["total"],
+                                         tiers["countries"],
+                                         tiers["seen_last_24h"]))
+            # 标记已写：重复调用不重复合并（seen_count 不再涨）
+            lb._seed_cache["bundled_checked"] = None
+            self.assertEqual(
+                0, lb.ensure_bundled_seed_merged(data, bundled))
+            pool = seed.load_pool(data / "seed_pool.json.gz")
+            self.assertEqual(3, len(pool))
 
     def test_status_percent(self):
         with tempfile.TemporaryDirectory() as td:

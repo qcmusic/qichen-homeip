@@ -467,12 +467,80 @@ def system_status():
 
 
 _seed_cache = {"stamp": None, "stats": None, "countries": None,
-               "index": None, "country_code": "", "country_nodes": None}
+               "index": None, "country_code": "", "country_nodes": None,
+               "bundled_checked": None}
 _seed_write_lock = threading.Lock()
 
 
 def _seed_pool_path(data_dir):
     return Path(data_dir) / "seed_pool.json.gz"
+
+
+def _bundled_seed_path():
+    """app 目录随包分发的种子快照（一键更新 tarball / 安装包内）。"""
+    override = os.environ.get("LAOBING_BUNDLED_SEED", "")
+    if override:
+        return Path(override)
+    return Path(__file__).resolve().parent / "seed" / "seed_pool.json"
+
+
+def ensure_bundled_seed_merged(data_dir, bundled=None) -> int:
+    """随包种子自愈合并：面板每次启动后首次统计时检查。
+
+    一键更新的 worker 是旧版代码拷贝：种子合并若只写在新版 worker
+    里，更新那一次根本不会执行（东京机更新后仍停在旧池 5,598
+    即此因），且已是最新版时无从再触发。所以合并必须由新版
+    面板自己补做：随包种子 hash 与 data 里标记不一致就合并一次
+    并写标记，保留本机积累与探测状态。返回合并后总端点数，
+    无需合并/失败返回 0。"""
+    if not data_dir:
+        return 0
+    bundled = Path(bundled) if bundled else _bundled_seed_path()
+    try:
+        st = bundled.stat()
+    except OSError:
+        return 0
+    checked = (str(data_dir), str(bundled), st.st_mtime_ns, st.st_size)
+    if _seed_cache.get("bundled_checked") == checked:
+        return 0
+    try:
+        digest = hashlib.sha256(bundled.read_bytes()).hexdigest()
+        marker_path = Path(data_dir) / "bundled_seed.json"
+        try:
+            marker = json.loads(marker_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            marker = {}
+        if marker.get("sha256") == digest:
+            _seed_cache["bundled_checked"] = checked
+            return 0
+        import laobing_seed as seed
+        dest = _seed_pool_path(data_dir)
+        with _seed_write_lock:
+            # 锁内复查标记，防并发统计重复合并
+            try:
+                marker = json.loads(marker_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                marker = {}
+            if marker.get("sha256") == digest:
+                _seed_cache["bundled_checked"] = checked
+                return 0
+            incoming = seed.load_pool(bundled)
+            local = seed.load_pool(dest) if dest.is_file() else []
+            merged = seed.merge_pool(local, incoming)
+            tmp = dest.with_suffix(".gz.tmp")
+            seed.save_pool(merged, tmp)
+            os.replace(tmp, dest)
+            marker_path.write_text(json.dumps(
+                {"sha256": digest, "size": st.st_size,
+                 "total": len(merged), "merged_at": int(time.time())}),
+                encoding="utf-8")
+            _seed_cache.update(stamp=None, stats=None, countries=None,
+                               index=None, country_code="",
+                               country_nodes=None,
+                               bundled_checked=checked)
+            return len(merged)
+    except Exception:
+        return 0
 
 
 def _endpoint_key(ip, port, proto):
@@ -490,6 +558,7 @@ def _seed_aggregates(data_dir):
     每次按当前时间与 last_seen 重算，避免面板长驻后数字写死。
     index 只留端点键->last_seen 与集合，供概览与本机实时节点去重合并，
     整池载入后立即释放，护小内存。"""
+    ensure_bundled_seed_merged(data_dir)
     p = _seed_pool_path(data_dir)
     try:
         st = p.stat()

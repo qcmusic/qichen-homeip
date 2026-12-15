@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -101,8 +102,14 @@ def merge_seed(app_dir: Path, data_dir: Path) -> int:
         tmp = dest.with_suffix(".gz.tmp")
         seed.save_pool(merged, tmp)
         os.replace(tmp, dest)
+        # 写标记，面板启动自愈合并据此跳过重复合并
+        (data_dir / "bundled_seed.json").write_text(json.dumps(
+            {"sha256": hashlib.sha256(src_seed.read_bytes()).hexdigest(),
+             "size": src_seed.stat().st_size, "total": len(merged),
+             "merged_at": int(time.time())}), encoding="utf-8")
         return len(merged)
-    except Exception:
+    except Exception as exc:  # 不静默：进 update.log，面板启动还会自愈补合并
+        print(f"merge_seed failed: {exc!r}", file=sys.stderr, flush=True)
         return 0
 
 
