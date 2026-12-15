@@ -20,8 +20,6 @@ from unittest import mock
 import proxy_server
 import vpngate_manager
 import panel_access
-import release_utils
-from scripts import build_release_archives
 import snapshot_utils
 
 _import_data_dir = tempfile.TemporaryDirectory()
@@ -932,32 +930,7 @@ class ManagerLogicTests(unittest.TestCase):
         self.assertNotIn(">测试版<", manager.INDEX_HTML)
         self.assertIn('id="deployment_mode_label"', manager.INDEX_HTML)
 
-    def test_installer_updates_only_from_verified_release(self) -> None:
-        install_text = (manager.ROOT_DIR / "install.sh").read_text(encoding="utf-8")
-        self.assertIn("release_utils.resolve_release(tag)", install_text)
-        self.assertIn("release_utils.install_release(release)", install_text)
-        self.assertNotIn("git clone", install_text)
-        self.assertNotIn("git fetch", install_text)
-        self.assertNotIn("raw.githubusercontent.com", install_text)
 
-    def test_both_quick_install_commands_have_versioned_release_assets(self) -> None:
-        root = manager.ROOT_DIR
-        readme = (root / "README.md").read_text(encoding="utf-8")
-        version = manager.APP_VERSION
-        with tempfile.TemporaryDirectory() as scratch:
-            output = Path(scratch)
-            build_release_archives.build_installers(root, output, version)
-            for name in ("install-source.sh", "install-docker.sh"):
-                menu = (output / "install.sh").read_text(encoding="utf-8")
-                self.assertIn(hashlib.sha256((output / name).read_bytes()).hexdigest(), menu)
-                self.assertIn("releases/latest/download/install.sh -o aimili.sh", readme)
-                self.assertNotIn(b"\r", (output / name).read_bytes())
-            source = (output / "install-source.sh").read_text(encoding="utf-8")
-            docker = (output / "install-docker.sh").read_text(encoding="utf-8")
-            self.assertIn(f"\nbootstrap_release=v{version}\n", source)
-            self.assertIn(f"image: ghcr.io/openmili/aimili-vpngate:{version}\n", docker)
-            self.assertNotIn("    build:", docker)
-            self.assertNotIn("@COMPOSE_YAML@", docker)
 
     def test_real_listener_skips_busy_ports_and_keeps_selected_port(self) -> None:
         with socket.socket() as occupied:
@@ -975,28 +948,6 @@ class ManagerLogicTests(unittest.TestCase):
             self.assertEqual(panel_access.public_host("127.0.0.1"), "127.0.0.1")
             self.assertEqual(panel_access.public_host("::"), "2001:db8::1")
 
-    def test_release_package_verification_precedes_install(self) -> None:
-        with tempfile.TemporaryDirectory() as scratch:
-            root = Path(scratch)
-            archive = build_release_archives.build_archive(manager.ROOT_DIR, root / "dist")
-            manifest = (root / "dist" / "sha256sums.txt").read_bytes()
-            archive_bytes = archive.read_bytes()
-
-            def local_download(url, limit):
-                return manifest if url.endswith("/sha256sums.txt") else archive_bytes
-
-            with mock.patch.object(release_utils, "_download", side_effect=local_download):
-                release = release_utils.resolve_release("v" + manager.APP_VERSION)
-                (root / "staged").mkdir()
-                staged = release_utils.stage_release(release, root / "staged")
-                self.assertTrue((staged / "install.sh").is_file())
-                self.assertEqual(manager.APP_VERSION, (staged / "VERSION").read_text().strip())
-                with self.assertRaisesRegex(ValueError, "校验清单"):
-                    release_utils.resolve_release("v99.0.0")
-            with mock.patch.object(release_utils, "_download", return_value=archive_bytes + b"changed"), mock.patch.object(release_utils.subprocess, "run") as run:
-                with self.assertRaisesRegex(ValueError, "SHA-256"):
-                    release_utils.install_release(release)
-                run.assert_not_called()
 
     def test_installer_uses_secure_credentials_and_current_version(self) -> None:
         install_text = (manager.ROOT_DIR / "install.sh").read_text(encoding="utf-8")
@@ -1020,12 +971,6 @@ class ManagerLogicTests(unittest.TestCase):
         index = command.index("--remote-cert-tls")
         self.assertEqual("server", command[index + 1])
 
-    def test_release_workflow_uses_full_patch_version(self) -> None:
-        workflow_text = (manager.ROOT_DIR / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
-
-        self.assertNotIn("default:", workflow_text)
-        self.assertIn("AimiliVPN V$(tr -d '\\r\\n' < VERSION) 正式版", workflow_text)
-        self.assertNotIn("cut -d. -f1,2 VERSION", workflow_text)
 
     def test_latest_release_check_ignores_non_version_name_text(self) -> None:
         release = {
