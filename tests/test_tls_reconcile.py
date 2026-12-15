@@ -66,6 +66,76 @@ class TlsReconcileTests(unittest.TestCase):
         self.assertIn("pinSHA256=", links["hy2"])
         self.assertIn("allow_insecure=1", links["tuic"])
 
+    def _rebind(self, d, mode, host, san):
+        """模拟重跑安装器：换证书 + 写 cert_status，再 load/save 对账。"""
+        _selfsigned(d, san)
+        (d / "cert_status.json").write_text(json.dumps(
+            {"mode": mode, "host": host, "expires": "", "note": ""}))
+        s = lb.load_settings(d)
+        lb.save_settings(d, s)
+        return s
+
+    def test_rebind_ip_to_domain_updates_tls_host(self):
+        # 悉尼机实测 bug：IP 证书首装后绑域名重装，证书换了域名证书，
+        # tls_host/tls_sni 却停在 IP，订阅校验失败。
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            s = self._rebind(d, "ip", "1.2.3.4", "IP:1.2.3.4")
+            self.assertEqual(s["tls_host"], "1.2.3.4")
+            self.assertFalse(s["tls_insecure"])
+            s = self._rebind(d, "domain", "sydney.example.com",
+                             "DNS:sydney.example.com")
+            self.assertEqual(s["tls_host"], "sydney.example.com")
+            self.assertEqual(s["tls_sni"], "sydney.example.com")
+            self.assertFalse(s["tls_insecure"])
+            links = sg.share_links(s)
+            self.assertIn("@sydney.example.com:", links["hy2"])
+            self.assertIn("sni=sydney.example.com", links["hy2"])
+            self.assertIn("@sydney.example.com:", links["tuic"])
+            self.assertIn("@sydney.example.com:", links["anytls"])
+            saved = json.loads((d / "laobing_settings.json").read_text())
+            self.assertEqual(saved["tls_host"], "sydney.example.com")
+
+    def test_rebind_domain_change_and_back_to_ip(self):
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            s = self._rebind(d, "domain", "old.example.com",
+                             "DNS:old.example.com")
+            self.assertEqual(s["tls_host"], "old.example.com")
+            s = self._rebind(d, "domain", "new.example.com",
+                             "DNS:new.example.com")
+            self.assertEqual(s["tls_host"], "new.example.com")
+            self.assertEqual(s["tls_sni"], "new.example.com")
+            s = self._rebind(d, "ip", "5.6.7.8", "IP:5.6.7.8")
+            self.assertEqual(s["tls_host"], "5.6.7.8")
+            self.assertEqual(s["tls_sni"], "5.6.7.8")
+            self.assertFalse(s["tls_insecure"])
+
+    def test_manual_external_cert_not_overwritten(self):
+        # 人工指向面板外的正规证书仍不覆盖（中转机场景）。
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            ext = d / "manual-cert.pem"
+            ext_key = d / "manual-key.pem"
+            subprocess.run(
+                ["openssl", "req", "-x509", "-newkey", "ec",
+                 "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes",
+                 "-keyout", str(ext_key), "-out", str(ext), "-days", "365",
+                 "-subj", "/CN=manual.example.com",
+                 "-addext", "subjectAltName=DNS:manual.example.com"],
+                capture_output=True, check=True)
+            s = self._rebind(d, "ip", "1.2.3.4", "IP:1.2.3.4")
+            s.update({"tls_cert_path": str(ext),
+                      "tls_key_path": str(ext_key),
+                      "tls_host": "manual.example.com",
+                      "tls_sni": "manual.example.com",
+                      "tls_insecure": False})
+            lb.save_settings(d, s)
+            s = self._rebind(d, "domain", "other.example.com",
+                             "DNS:other.example.com")
+            self.assertEqual(s["tls_host"], "manual.example.com")
+            self.assertEqual(s["tls_sni"], "manual.example.com")
+
     def test_cert_covers_host(self):
         with tempfile.TemporaryDirectory() as td:
             d = Path(td)
