@@ -564,6 +564,13 @@ def set_state(**updates: Any) -> None:
         if exit_changed and state.get("proxy_ok"):
             ip_enrichment_wakeup.set()
 
+SWITCH_STEPS = ["连接隧道", "等待握手", "配置路由", "测速", "出口验证", "完成"]
+
+def set_switch_progress(stage: int, status: str = "running", message: str = "", **extra: Any) -> None:
+    """Switch-node progress for the panel pop-up; write_json(STATE_FILE) wakes the long poll."""
+    set_state(switch_stage=max(0, min(stage, len(SWITCH_STEPS) - 1)), switch_status=status,
+              switch_message=message, switch_updated_at=time.time(), **extra)
+
 def read_nodes() -> list[dict[str, Any]]:
     raw = read_json(NODES_FILE, [])
     if not isinstance(raw, list):
@@ -1482,6 +1489,8 @@ def update_handshake_status(line_lower: str) -> None:
     for key, (short_status, detailed_desc) in status_map.items():
         if key in line_lower:
             set_state(active_node_latency=short_status, last_check_message=detailed_desc)
+            if is_connecting:
+                set_switch_progress(1, "running", detailed_desc)
             break
 
 def run_openvpn_until_ready(
@@ -2315,7 +2324,10 @@ def connect_node(node_id: str, *, automatic: bool = False) -> str:
         token, cancel_event = begin_connection_attempt(node_id)
     stopped_existing = False
     previous_node_id = ""
+    switch_stage = 0
     try:
+        set_switch_progress(0, "running", "正在初始化连接配置…", switch_node_id=node_id,
+                            switch_started_at=time.time(), switch_exit_ip="", switch_latency_ms=0)
         set_state(
             is_connecting=True,
             pending_node_id=node_id,
@@ -2352,6 +2364,7 @@ def connect_node(node_id: str, *, automatic: bool = False) -> str:
         )
         if should_preflight:
             set_state(active_node_latency="切换预检", last_check_message="正在保持当前连接并预检目标节点...")
+            set_switch_progress(0, "running", "保持当前连接，预检目标节点…")
             test_index = None
             try:
                 test_index = get_free_test_index()
@@ -2383,11 +2396,14 @@ def connect_node(node_id: str, *, automatic: bool = False) -> str:
         if not connection_attempt_is_current(token, cancel_event):
             raise ConnectionCancelled("连接操作已取消")
         set_state(active_node_latency="清理连接", last_check_message="目标节点可用，正在关闭旧的 VPN 连接及网卡...")
+        set_switch_progress(0, "running", "目标节点可用，关闭旧连接…")
         stop_active_openvpn()
         stopped_existing = True
         set_state(tunnel_ready=False, proxy_ready=False, proxy_ok=False)
 
         set_state(active_node_latency="启动核心", last_check_message="正在启动 OpenVPN Core 核心服务并建立连接...")
+        switch_stage = 1
+        set_switch_progress(1, "running", "启动隧道核心，等待握手…")
         ok, message, process = run_openvpn_until_ready(
             str(config_path),
             keep_alive=True,
@@ -2424,6 +2440,8 @@ def connect_node(node_id: str, *, automatic: bool = False) -> str:
         set_state(tunnel_ready=True, proxy_ready=False)
         
         set_state(active_node_latency="配置路由", last_check_message="正在配置策略路由规则与流量转发...")
+        switch_stage = 2
+        set_switch_progress(2, "running", "隧道已建立，配置策略路由…")
         with policy_routing_lock:
             if not connection_attempt_is_current(token, cancel_event):
                 raise ConnectionCancelled("连接操作已取消")
@@ -2435,6 +2453,8 @@ def connect_node(node_id: str, *, automatic: bool = False) -> str:
         last_active_latency = 0
         
         set_state(active_node_latency="测试延迟", last_check_message="正在直连测试代理出口延迟与可用性...")
+        switch_stage = 3
+        set_switch_progress(3, "running", "测速中：测试节点延迟…")
         try:
             ip = node.get("ip") or node.get("remote_host")
             port = parse_int(node.get("remote_port"))
@@ -2445,6 +2465,9 @@ def connect_node(node_id: str, *, automatic: bool = False) -> str:
             pass
         
         set_state(last_check_message="正在测试本地代理出站联通性与出口 IP...")
+        switch_stage = 4
+        set_switch_progress(4, "running", "验证出口 IP 与代理联通性…",
+                            switch_latency_ms=int(last_active_latency or 0))
         res = check_proxy_health()
         if not connection_attempt_is_current(token, cancel_event):
             raise ConnectionCancelled("连接操作已取消")
@@ -2487,10 +2510,13 @@ def connect_node(node_id: str, *, automatic: bool = False) -> str:
                 proxy_latency_ms=res["latency_ms"],
                 proxy_error="",
             )
+        set_switch_progress(5, "done", f"切换完成，出口 {res.get('ip','')} · 延迟 {res.get('latency_ms','—')} ms",
+                            switch_exit_ip=str(res.get("ip") or ""), switch_latency_ms=int(res.get("latency_ms") or 0))
         log_to_json("INFO", "VPN", f"节点 {node_id} 连接成功，出口网卡 tun0 已启用")
         cancel_background_refill()
         return f"Connected {node_id}"
     except ConnectionCancelled:
+        set_switch_progress(switch_stage, "failed", "连接操作已取消")
         if stopped_existing:
             stop_active_openvpn()
         raise
@@ -2507,6 +2533,7 @@ def connect_node(node_id: str, *, automatic: bool = False) -> str:
             clear_active_connection_state(f"连接失败: {exc}")
         else:
             set_state(is_connecting=False, pending_node_id="", last_check_message=f"连接失败: {exc}")
+        set_switch_progress(switch_stage, "failed", f"切换失败：{exc}")
         raise
     finally:
         finish_connection_attempt(token, cancel_event)
@@ -3613,6 +3640,22 @@ INDEX_HTML = r"""<!doctype html>
     .node-name::after { content: "›"; margin-left: 6px; color: #939fb2; }
     .node-address { font-size: 12px; font-weight: 400; color: #a5b2c6; overflow-wrap: anywhere; }
     .switch-btn { min-width: 64px; background: #494dc1; color: white; }
+    #lb_switch_pop{position:fixed;right:18px;bottom:18px;width:min(340px,calc(100vw - 24px));background:#fff;border:1px solid #c9def5;border-radius:14px;box-shadow:0 16px 44px rgba(16,36,62,.28);padding:14px 16px;z-index:1200;animation:lbPopIn .25s ease-out}
+    @keyframes lbPopIn{from{transform:translateY(16px);opacity:0}to{transform:none;opacity:1}}
+    #lb_switch_pop h4{margin:0 28px 2px 0;font-size:15px;color:#10243e}
+    #lb_switch_node{font-size:12px;color:#5b6b82;margin-bottom:8px;word-break:break-all}
+    #lb_switch_close{position:absolute;top:8px;right:8px;border:0;background:transparent;font-size:16px;cursor:pointer;color:#5b6b82;min-width:32px;min-height:32px}
+    .lb-sw-bar{height:6px;background:#e3edf9;border-radius:99px;overflow:hidden;margin:8px 0 10px}
+    .lb-sw-bar>i{display:block;height:100%;background:#1b7a43;border-radius:99px;transition:width .4s ease}
+    #lb_switch_pop[data-status="failed"] .lb-sw-bar>i{background:#c62828}
+    .lb-sw-step{display:flex;gap:8px;align-items:center;padding:3px 0;font-size:13px;color:#8a97a8}
+    .lb-sw-step .ic{width:18px;height:18px;flex:none;border-radius:50%;display:grid;place-items:center;font-size:11px;border:2px solid #c9d6e6;color:#fff}
+    .lb-sw-step.done{color:#10243e}.lb-sw-step.done .ic{background:#1b7a43;border-color:#1b7a43}
+    .lb-sw-step.now{color:#10243e;font-weight:600}.lb-sw-step.now .ic{border-color:#f59e0b;border-top-color:transparent;animation:lbSpin .8s linear infinite}
+    .lb-sw-step.fail{color:#c62828;font-weight:600}.lb-sw-step.fail .ic{background:#c62828;border-color:#c62828}
+    @keyframes lbSpin{to{transform:rotate(360deg)}}
+    #lb_switch_msg{font-size:12px;color:#5b6b82;margin-top:8px;word-break:break-all}
+    @media(max-width:760px){#lb_switch_pop{right:12px;bottom:12px}}
     .switch-btn:hover:not(:disabled) { background: #5c60d4; }
     .switch-btn:disabled { background: transparent; border-color: #323b4c; }
     .current-marker { color: #9daebf; padding-right: 10px; }
@@ -4356,6 +4399,14 @@ INDEX_HTML = r"""<!doctype html>
     </div>
   </section>
 
+  <div id="lb_switch_pop" hidden role="status" aria-live="polite">
+    <button id="lb_switch_close" type="button" aria-label="关闭提示" onclick="lbSwitchDismiss()">×</button>
+    <h4 id="lb_switch_title">正在切换节点</h4>
+    <div id="lb_switch_node"></div>
+    <div class="lb-sw-bar"><i id="lb_switch_bar" style="width:0%"></i></div>
+    <div id="lb_switch_steps"></div>
+    <div id="lb_switch_msg"></div>
+  </div>
   <div id="node_modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="node_modal_title" aria-hidden="true">
     <div class="modal-content" tabindex="-1">
       <div class="dialog-head"><h3 id="node_modal_title">节点详情</h3><button type="button" onclick="hideModal('node_modal')">关闭</button></div>
@@ -5410,6 +5461,7 @@ function render() {
   setText($("current_version_label"), versionLabel);
   setText($("deployment_mode_label"), `${state.deployment_mode_label || "Python 源码"}部署 · 更新通道 main`);
   renderConnection(nodes.find(n => n.active));
+  if (typeof lbRenderSwitchPop === "function") lbRenderSwitchPop();
   renderScan();
   renderList();
   if (activeModalId === "node_modal") renderNodeDetail();
@@ -5707,12 +5759,43 @@ function refreshButtonIdle() {
   setText($("refresh"), "更新节点");
 }
 
+const LB_SWITCH_STEPS = ["连接隧道","等待握手","配置路由","测速","出口验证","完成"];
+let lbSwitchDismissedAt = 0, lbSwitchHideTimer = null;
+function lbSwitchDismiss(){ lbSwitchDismissedAt = Number(state.switch_started_at||0); $("lb_switch_pop").hidden = true; }
+function lbRenderSwitchPop(){
+  const pop = $("lb_switch_pop"); if (!pop) return;
+  const st = state.switch_status || "", started = Number(state.switch_started_at||0);
+  if (!st || !started || started === lbSwitchDismissedAt) { pop.hidden = true; return; }
+  const age = Date.now()/1000 - Number(state.switch_updated_at||started);
+  if (st === "done" && age > 6) { pop.hidden = true; return; }
+  if (st === "failed" && age > 15) { pop.hidden = true; return; }
+  const stage = Math.max(0, Math.min(5, Number(state.switch_stage||0)));
+  pop.hidden = false; pop.dataset.status = st;
+  $("lb_switch_title").textContent = st==="done" ? "切换完成" : st==="failed" ? "切换失败" : "正在切换节点";
+  const n = nodes.find(x => x.id === (state.switch_node_id || state.pending_node_id));
+  const elapsed = Math.max(0, Math.round(Date.now()/1000 - started));
+  $("lb_switch_node").textContent = (n ? `${translateCountry(n.country)} · ${nodeAddress(n)}` : "") + (st==="running" ? ` · 已用 ${elapsed} 秒` : "");
+  $("lb_switch_bar").style.width = (st==="done" ? 100 : Math.round(stage/5*100)) + "%";
+  $("lb_switch_steps").innerHTML = LB_SWITCH_STEPS.map((label,i)=>{
+    const cls = st==="done" || i<stage ? "done" : i===stage ? (st==="failed"?"fail":"now") : "";
+    const ic = cls==="done" ? "✓" : cls==="fail" ? "×" : "";
+    return `<div class="lb-sw-step ${cls}"><span class="ic">${ic}</span>${label}</div>`;
+  }).join("");
+  $("lb_switch_msg").textContent = state.switch_message || state.last_check_message || "";
+  clearTimeout(lbSwitchHideTimer);
+  if (st==="done" || st==="failed") lbSwitchHideTimer = setTimeout(lbRenderSwitchPop, (st==="done"?6500:15500));
+}
+setInterval(()=>{ if (state.switch_status==="running") lbRenderSwitchPop(); }, 1000);
+
 async function connectNode(id){
   if (state.is_connecting || testingNodeIds.has(id) || !nodes.some(n => n.id === id && n.probe_status === "available" && !n.active)) return;
   state.is_connecting = true;
   state.pending_node_id = id;
   state.active_node_latency = "正在连接";
   state.last_check_message = "正在发送连接请求...";
+  state.switch_status = "running"; state.switch_stage = 0; state.switch_node_id = id;
+  state.switch_started_at = Date.now()/1000; state.switch_updated_at = state.switch_started_at;
+  state.switch_message = "正在发送连接请求…";
   render();
   
   try {
@@ -5724,16 +5807,17 @@ async function connectNode(id){
     const r = await request;
     const result = await readJsonResponse(r, "连接请求失败");
     if (!result.ok) {
-      if (!result.cancelled) {
-        alert("连接失败: " + (result.error || "未知错误"));
-      }
+      state.switch_status = "failed"; state.switch_updated_at = Date.now()/1000;
+      state.switch_message = "切换失败：" + (result.error || "未知错误");
       state.is_connecting = false;
       state.pending_node_id = "";
       await load();
       return;
     }
+    await load();
   } catch(e) {
-    alert("连接请求错误: " + (e.message || "未知错误"));
+    state.switch_status = "failed"; state.switch_updated_at = Date.now()/1000;
+    state.switch_message = "切换失败：" + (e.message || "未知错误");
     state.is_connecting = false;
     state.pending_node_id = "";
     try {
