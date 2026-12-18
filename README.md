@@ -96,6 +96,15 @@ bash <(curl -Ls https://raw.githubusercontent.com/zjh012600/laobing-homeip/main/
 
 - **Hysteria2 延迟 -1、其余协议正常**：v2rayN 里 Hy2 走 Xray 内核，新版 Xray 已移除 allowInsecure，订阅链接带 `insecure=1` 时内核拒绝启动。旧版安装器签了正规证书却没写进节点设置，订阅默认带 insecure 且 sni 不对。更新到最新版后重跑安装命令（或更新代码后打开一次面板自动对账），再在客户端更新订阅：正规域名/IP 证书链接不带 insecure，自签档改带 pinSHA256 证书指纹。另确认云安全列表已放行 UDP 21003。
 
+- **Hysteria2 经常 -1、TUIC/AnyTLS 能通但延迟高**：多半是本地
+  运营商对 UDP 限速/干扰（Hy2/TUIC 都是 UDP，AnyTLS/VLESS 是
+  TCP 不受影响）。应对顺序：① 日常优先 AnyTLS/VLESS（TCP 稳），
+  Hy2 只当极速备选；② 面板「节点订阅」把 Hy2 端口改 443
+  （先在云控制台放行 UDP 443，不抢网站 TCP 443），改完客户端
+  更新订阅；③ Hy2 出口切家宽并不能解决 UDP 被限——入站仍是
+  UDP，只是出口变住宅 IP；④ 客户端 v2rayN 可关 Tun 或换
+  sing-box 内核再测，排除本地内核问题。
+
 - **重装后 Hysteria2/TUIC/AnyTLS 三个一起 -1**：旧版重装只重写配置不重启
   sing-box，服务端还 presenting 旧自签证书，订阅却按正规证书省略
   insecure，三协议 TLS 校验全失败；acme 证书未到期跳过续期还会被误判

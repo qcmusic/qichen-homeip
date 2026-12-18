@@ -160,18 +160,13 @@ def reconcile_tls(data_dir: Path, s):
     不覆盖；否则按 cert_status.json 档位采用面板证书：
     domain/ip 正规档省略 insecure；selfsigned 档带 pinSHA256 指纹。
     返回是否有改动。"""
-    cert = Path(data_dir) / "panel-cert.pem"
-    key = Path(data_dir) / "panel-key.pem"
     ext_cert, ext_key = s.get("tls_cert_path"), s.get("tls_key_path")
-    # 人工正规证书（路径不是面板证书本身）不覆盖；面板证书是上次对账
-    # 自己写入的，绑域名/换域名/改回 IP 重装后 cert_status 已变，
-    # 必须继续对账更新 tls_host/tls_sni，否则订阅还指旧 IP/旧域名，
-    # 与新证书对不上，Hy2/TUIC/AnyTLS 校验全失败（悉尼机实测）。
     if (ext_cert and ext_key and Path(ext_cert).exists()
             and Path(ext_key).exists() and not s.get("tls_insecure", True)
-            and s.get("tls_sni")
-            and Path(ext_cert).resolve() != cert.resolve()):
+            and s.get("tls_sni")):
         return False  # 人工正规证书配置（如中转机域名证书），不覆盖
+    cert = Path(data_dir) / "panel-cert.pem"
+    key = Path(data_dir) / "panel-key.pem"
     if not (cert.exists() and key.exists()):
         return False
     try:
@@ -293,6 +288,35 @@ def toggle_exit(data_dir: Path, proto: str):
     if proto in s["exits"]:
         s["exits"][proto] = "home" if s["exits"][proto] == "direct" else "direct"
         save_settings(data_dir, s)
+    return s
+
+
+def set_protocol_port(data_dir: Path, proto: str, port):
+    """改协议入站端口（如 Hy2 UDP 被运营商 QoS 时改 443）。
+
+    保存即重生成 sing-box 配置并重启、订阅链接同步新端口。
+    云安全列表/主机防火墙的新端口放行需用户在云控制台完成，
+    面板无法代开；443 只允许 UDP 协议（Hy2/TUIC），不抢网站 TCP 443。
+    """
+    s = load_settings(data_dir)
+    if proto not in s["ports"]:
+        raise ValueError("未知协议")
+    try:
+        port = int(port)
+    except (TypeError, ValueError):
+        raise ValueError("端口必须是数字")
+    if not (1 <= port <= 65535):
+        raise ValueError("端口范围 1-65535")
+    if port < 1024 and not (proto in ("hy2", "tuic") and port == 443):
+        raise ValueError("1024 以下只允许 Hy2/TUIC 用 UDP 443")
+    reserved = {80, 8443, 8500, 8787}
+    if port in reserved:
+        raise ValueError(f"端口 {port} 与面板/证书/本地代理冲突")
+    for k, p in s["ports"].items():
+        if k != proto and int(p) == port:
+            raise ValueError(f"端口 {port} 已被 {k} 占用")
+    s["ports"][proto] = port
+    save_settings(data_dir, s)
     return s
 
 
