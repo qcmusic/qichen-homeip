@@ -1,6 +1,8 @@
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import laobing_features as lb
 
@@ -24,6 +26,26 @@ class ProtocolPortTests(unittest.TestCase):
     def test_tcp_low_port_rejected(self):
         with self.assertRaises(ValueError):
             lb.set_protocol_port(self.dir, "anytls", 443)
+
+    def test_port_change_opens_host_firewall(self):
+        """改端口必须补开本机防火墙，否则 Oracle 本机 REJECT 兜底会拦新端口。"""
+        calls = []
+
+        def fake_run(cmd, **kw):
+            calls.append(cmd)
+            if cmd[:2] == ["ufw", "status"]:
+                return subprocess.CompletedProcess(cmd, 0, stdout="Status: inactive")
+            if cmd[:2] == ["iptables", "-C"]:
+                return subprocess.CompletedProcess(cmd, 1)  # 规则不存在
+            return subprocess.CompletedProcess(cmd, 0)
+
+        with mock.patch.object(lb.subprocess, "run", fake_run), \
+                mock.patch.dict("os.environ", {"LAOBING_NO_FIREWALL": ""}):
+            lb.set_protocol_port(self.dir, "hy2", 443)
+        inserts = [c for c in calls if c[:2] == ["iptables", "-I"]]
+        self.assertEqual(len(inserts), 1)
+        self.assertIn("udp", inserts[0])
+        self.assertIn("443", inserts[0])
 
 
 if __name__ == "__main__":

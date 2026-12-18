@@ -83,6 +83,7 @@ def load_settings(data_dir: Path):
                     s["socks_password"] = sg.alnum_password(); dirty = True
                 if reconcile_tls(data_dir, s):
                     dirty = True
+                reconcile_host_firewall(s)
                 if dirty:
                     save_settings(data_dir, s)
                 return s
@@ -291,12 +292,71 @@ def toggle_exit(data_dir: Path, proto: str):
     return s
 
 
+_UDP_PROTOS = {"hy2", "tuic"}
+_fw_reconciled = False
+
+
+def _open_host_firewall(proto: str, port: int):
+    """给协议新端口开本机防火墙（与 install.sh 同口径，只加不 flush）。
+
+    改端口只改 sing-box 配置不够：Oracle 等镜像本机 iptables 有 REJECT
+    兜底，安装时只放行了默认端口，新端口不补开会被本机拦下——云控制台
+    放行了也通不了。ufw 启用走 ufw，否则 iptables 插入 ACCEPT。
+    best-effort：失败不抛错（云安全列表仍需用户在云控制台放行）。
+    """
+    if os.environ.get("LAOBING_NO_FIREWALL") == "1":
+        return
+    transports = ["udp"] if proto in _UDP_PROTOS else ["tcp"]
+    if proto == "socks":
+        transports = ["tcp", "udp"]
+    try:
+        ufw = subprocess.run(["ufw", "status"], capture_output=True,
+                             text=True, timeout=3)
+        ufw_active = "Status: active" in (ufw.stdout or "")
+    except Exception:
+        ufw_active = False
+    for tr in transports:
+        try:
+            if ufw_active:
+                subprocess.run(["ufw", "allow", f"{port}/{tr}",
+                                "comment", "laobing-homeip"],
+                               capture_output=True, timeout=5)
+            else:
+                rule = ["INPUT", "-p", tr, "--dport", str(port),
+                        "-m", "comment", "--comment", "laobing-homeip",
+                        "-j", "ACCEPT"]
+                chk = subprocess.run(["iptables", "-C"] + rule,
+                                     capture_output=True, timeout=5)
+                if chk.returncode != 0:
+                    subprocess.run(["iptables", "-I"] + rule,
+                                   capture_output=True, timeout=5)
+        except Exception:
+            pass
+
+
+def reconcile_host_firewall(s):
+    """面板进程首次加载设置时，把当前全部协议端口补开本机防火墙。
+
+    iptables 规则重启即失（install.sh 同样不落盘），改过端口的机器
+    重启后面板一启动就补回，不用用户再 SSH 手开。每进程只跑一次。
+    """
+    global _fw_reconciled
+    if _fw_reconciled:
+        return
+    _fw_reconciled = True
+    for proto, port in (s.get("ports") or {}).items():
+        try:
+            _open_host_firewall(proto, int(port))
+        except Exception:
+            pass
+
+
 def set_protocol_port(data_dir: Path, proto: str, port):
     """改协议入站端口（如 Hy2 UDP 被运营商 QoS 时改 443）。
 
-    保存即重生成 sing-box 配置并重启、订阅链接同步新端口。
-    云安全列表/主机防火墙的新端口放行需用户在云控制台完成，
-    面板无法代开；443 只允许 UDP 协议（Hy2/TUIC），不抢网站 TCP 443。
+    保存即重生成 sing-box 配置并重启、订阅链接同步新端口，本机防火墙
+    自动补开新端口；云安全列表的新端口放行仍需用户在云控制台完成。
+    443 只允许 UDP 协议（Hy2/TUIC），不抢网站 TCP 443。
     """
     s = load_settings(data_dir)
     if proto not in s["ports"]:
@@ -317,6 +377,7 @@ def set_protocol_port(data_dir: Path, proto: str, port):
             raise ValueError(f"端口 {port} 已被 {k} 占用")
     s["ports"][proto] = port
     save_settings(data_dir, s)
+    _open_host_firewall(proto, port)
     return s
 
 
