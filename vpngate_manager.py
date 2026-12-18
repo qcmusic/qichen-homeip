@@ -4898,8 +4898,10 @@ async function lbLoad(poll){
       +'<button type="button" onclick="lbSwitchTab(\'subscribe\')">拿订阅</button>');
   document.getElementById('lb_sys_cards').innerHTML =
     card('系统状态', `内存 ${d.system.mem_total_mb-d.system.mem_avail_mb}/${d.system.mem_total_mb} MB<br>面板进程 ${d.system.panel_rss_mb} MB<br>负载 ${d.system.load.join(' / ')} · 磁盘可用 ${d.system.disk_free_gb} GB<br>Swap 可用 ${d.system.swap_free_mb}/${d.system.swap_total_mb} MB · CPU ${d.system.cpus} 核`);
+  // 轮询重渲染不得刷掉用户已输入未提交的端口（曾致改 443 被刷回旧值还提示成功）
+  window.lbPortDirty=window.lbPortDirty||{};
   document.getElementById('lb_protos').innerHTML = d.protocols.map(p=>
-    `<div class="lb-proto-row"><b>${p.name}</b>${p.exit==='direct'?'<span class="lb-badge lb-red">直连极速 · 机房 IP</span>':'<span class="lb-badge lb-green">家宽 · 住宅 IP</span>'}<small class="lb-proto-meta">${p.node_name}</small><label>端口 <input id="lb_port_${p.key}" type="number" min="1" max="65535" value="${p.port}" style="width:84px"></label><button type="button" onclick="lbSetPort('${p.key}')">改端口</button><button type="button" onclick="lbToggle('${p.key}')">切到${p.exit==='direct'?'家宽':'直连'}</button></div>`).join('') +
+    `<div class="lb-proto-row"><b>${p.name}</b>${p.exit==='direct'?'<span class="lb-badge lb-red">直连极速 · 机房 IP</span>':'<span class="lb-badge lb-green">家宽 · 住宅 IP</span>'}<small class="lb-proto-meta">${p.node_name}</small><label>端口 <input id="lb_port_${p.key}" type="number" min="1" max="65535" value="${window.lbPortDirty[p.key]??p.port}" oninput="window.lbPortDirty['${p.key}']=this.value" style="width:84px"></label><button type="button" onclick="lbSetPort('${p.key}',${p.port})">改端口</button><button type="button" onclick="lbToggle('${p.key}')">切到${p.exit==='direct'?'家宽':'直连'}</button></div>`).join('') +
     '<small>UDP 协议（Hy2/TUIC）经常 -1 多半是运营商对 UDP 限速/干扰：可把端口改 443（先在云控制台放行 UDP 443），改完客户端更新订阅。TCP 协议（AnyTLS/VLESS）不受 UDP 影响，延迟高时优先用。</small>';
   const sb=d.standby, rows=[];
   window.lbLineup={main:sb.main?sb.main.id:'',cold:sb.cold?sb.cold.id:'',
@@ -4954,12 +4956,15 @@ async function lbRotateSub(){
   lbLoad();
 }
 async function lbToggle(k){ await fetch('api/laobing/toggle',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({proto:k})}); lbLoad(); }
-async function lbSetPort(k){
+async function lbSetPort(k,cur){
   const port=+document.getElementById('lb_port_'+k).value;
-  if(!confirm('改端口后服务自动重启，客户端需更新订阅；新端口还需在云控制台安全列表放行对应协议（Hy2/TUIC 放行 UDP）。继续？')) return;
+  if(port===cur){ alert('端口没变化（还是 '+cur+'），先把输入框改成新端口再点改端口'); return; }
+  if(!confirm('把端口从 '+cur+' 改成 '+port+'？服务自动重启，客户端需更新订阅；新端口还需在云控制台安全列表放行对应协议（Hy2/TUIC 放行 UDP）。')) return;
   const r=await fetch('api/laobing/port',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({proto:k,port})});
   const d=await r.json().catch(()=>({}));
-  alert(d.ok?'端口已改，服务重启中，客户端更新订阅后生效':'改端口失败：'+(d.error||r.status));
+  if(d.ok && d.port===port){ delete window.lbPortDirty[k];
+    alert('端口已改成 '+port+'，服务重启中，客户端更新订阅后生效'); }
+  else alert('改端口失败：'+(d.error||('服务端回读端口 '+(d.port??r.status))));
   lbLoad();
 }
 async function lbRegen(){ await fetch('api/laobing/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({regen_password:true})}); alert('已重新生成随机密码并同步到家宽出站'); lbLoad(); }
@@ -7479,9 +7484,10 @@ class Handler(BaseHTTPRequestHandler):
         if effective_path == "/api/laobing/port":
             try:
                 payload = self.read_json_body()
-                lb.set_protocol_port(DATA_DIR, str(payload.get("proto") or ""),
+                _s = lb.set_protocol_port(DATA_DIR, str(payload.get("proto") or ""),
                                      payload.get("port"))
-                self.send_json({"ok": True})
+                self.send_json({"ok": True,
+                                "port": _s["ports"][str(payload.get("proto"))]})
             except Exception as exc:
                 self.send_json({"ok": False, "error": str(exc)}, HTTPStatus.BAD_REQUEST)
             return

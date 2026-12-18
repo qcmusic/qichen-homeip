@@ -28,3 +28,14 @@ class ProtocolPortTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PortInputPollGuardTests(unittest.TestCase):
+    """轮询重渲染不得刷掉未提交端口输入（bigosaka 改 443 被刷回 21003）。"""
+
+    def test_dirty_input_preserved_and_noop_warned(self):
+        src = (Path(__file__).resolve().parents[1]
+               / "vpngate_manager.py").read_text()
+        self.assertIn("lbPortDirty", src)
+        self.assertIn("端口没变化", src)
+        self.assertIn('"port": _s["ports"]', src)
