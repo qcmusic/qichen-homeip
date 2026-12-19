@@ -1,15 +1,18 @@
-# 云上老兵 · 家宽版
+# 启辰家宽版（qichen-homeip）
 
 免费小鸡 + 住宅 IP 出口，一条命令装好五协议节点与控制面板。
 开源、可审计、小内存友好。基于开源上游 OpenMili/aimili-vpngate
 （GPL-3.0）二次开发，署名见 NOTICE，新增功能层独立实现。
 
-仓库：[github.com/zjh012600/laobing-homeip](https://github.com/zjh012600/laobing-homeip)
+仓库：[github.com/qcmusic/qichen-homeip](https://github.com/qcmusic/qichen-homeip)
+
+本仓库是 `zjh012600/laobing-homeip` 的独立镜像与维护分支：完整保留
+GPL-3.0 许可证、NOTICE、历史提交和上游署名。安装、更新及运行不依赖原仓库。
 
 ## 一条命令安装
 
 ```bash
-bash <(curl -Ls https://raw.githubusercontent.com/zjh012600/laobing-homeip/main/install.sh)
+bash <(curl -fsSL https://raw.githubusercontent.com/qcmusic/qichen-homeip/main/install.sh)
 ```
 
 支持 Ubuntu/Debian、amd64/arm64。安装时问一句域名（回车跳过），

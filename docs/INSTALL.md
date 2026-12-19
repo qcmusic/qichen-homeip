@@ -3,7 +3,7 @@
 ## 一条命令安装
 
 ```bash
-bash <(curl -Ls https://raw.githubusercontent.com/zjh012600/laobing-homeip/main/install.sh)
+bash <(curl -fsSL https://raw.githubusercontent.com/qcmusic/qichen-homeip/main/install.sh)
 ```
 
 安装时会问一句域名（回车跳过），证书三档：
