@@ -23,6 +23,27 @@ def parse_positive_int(value: str | None, default: int) -> int:
 MAX_PROXY_CONNECTIONS = parse_positive_int(os.environ.get("LOCAL_PROXY_MAX_CONNECTIONS"), 256)
 proxy_connection_sem = threading.BoundedSemaphore(MAX_PROXY_CONNECTIONS)
 
+# 活跃客户端连接登记：隧道切换/断开时主动掐断旧连接，否则浏览器/sing-box
+# 复用旧长连接，出口仍是上一个节点的 IP（面板已显示新出口、检测站还是旧 IP）。
+_active_clients: set[socket.socket] = set()
+_active_clients_lock = threading.Lock()
+
+
+def close_all_proxy_connections() -> int:
+    with _active_clients_lock:
+        clients = list(_active_clients)
+        _active_clients.clear()
+    for client in clients:
+        try:
+            client.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        try:
+            client.close()
+        except OSError:
+            pass
+    return len(clients)
+
 def recv_exact(sock: socket.socket, size: int) -> bytes:
     data = b""
     while len(data) < size:
@@ -568,9 +589,13 @@ def start_proxy_server(host: str, port: int, server: socket.socket | None = None
                 continue
 
             def run_client(client_socket: socket.socket = client, client_address: tuple[str, int] = address) -> None:
+                with _active_clients_lock:
+                    _active_clients.add(client_socket)
                 try:
                     proxy_client(client_socket, client_address)
                 finally:
+                    with _active_clients_lock:
+                        _active_clients.discard(client_socket)
                     proxy_connection_sem.release()
 
             try:

@@ -1677,6 +1677,14 @@ def stop_active_openvpn() -> None:
             active_openvpn_node_id = ""
         cleanup_policy_routing()
         stop_process(process)
+    # 掐断经旧隧道建立的长连接：不掐的话浏览器/sing-box 复用旧连接，
+    # 切换后检测站仍显示上一个节点出口 IP。掐断后客户端自动重连走新隧道。
+    try:
+        closed = proxy_server.close_all_proxy_connections()
+        if closed:
+            log_to_json("INFO", "VPN", f"隧道切换/断开，已断开 {closed} 条旧代理连接，客户端将自动重连新出口")
+    except Exception:
+        pass
 
 
 def active_openvpn_running() -> bool:
