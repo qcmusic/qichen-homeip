@@ -1,4 +1,4 @@
-"""云上老兵 · 家宽版新增功能层（独立实现，GPL-3.0）。
+"""启辰科技 · 家宽版新增功能层（独立实现，GPL-3.0）。
 
 合并进上游面板的功能：五协议管理、订阅/二维码、出口状态卡、
 kill-switch 明示、系统状态、节点池三档数字、首发阵容、代理设置页。
@@ -1167,7 +1167,7 @@ def status_payload(data_dir: Path, nodes, state):
                                             "count": 0})
             e["count"] += 1
     return {
-        "brand": "云上老兵 · 家宽版",
+        "brand": "启辰科技 · 家宽版",
         "countries": sorted(countries.values(), key=lambda x: -x["count"]),
         "manual_nodes": s.get("manual_nodes", []),
         "kill_switch": True,

@@ -49,7 +49,7 @@ DATA_DIR="$HOME_DIR/data"
 APP_DIR="$HOME_DIR/app"
 BIN_DIR="$HOME_DIR/bin"
 
-say() { printf '\033[1;34m[云上老兵]\033[0m %s\n' "$*"; }
+say() { printf '\033[1;34m[启辰科技]\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m[提醒]\033[0m %s\n' "$*"; }
 die() { printf '\033[1;31m[失败]\033[0m %s\n' "$*" >&2; exit 1; }
 run() { if [ "$DRY_RUN" = "1" ]; then say "(dry-run) $*"; else "$@"; fi; }
@@ -266,7 +266,7 @@ UNIT_DIR="/etc/systemd/system"
 [ "$DRY_RUN" = "1" ] && UNIT_DIR="$HOME_DIR/systemd" && mkdir -p "$UNIT_DIR"
 cat > "$UNIT_DIR/laobing-panel.service" <<EOF
 [Unit]
-Description=云上老兵 · 家宽版 面板
+Description=启辰科技 · 家宽版 面板
 After=network-online.target
 [Service]
 WorkingDirectory=$APP_DIR
@@ -286,7 +286,7 @@ WantedBy=multi-user.target
 EOF
 cat > "$UNIT_DIR/laobing-singbox.service" <<EOF
 [Unit]
-Description=云上老兵 · 家宽版 五协议节点 (sing-box)
+Description=启辰科技 · 家宽版 五协议节点 (sing-box)
 After=laobing-panel.service
 [Service]
 Environment=GOMEMLIMIT=64MiB
@@ -298,7 +298,7 @@ WantedBy=multi-user.target
 EOF
 cat > "$UNIT_DIR/laobing-tls.service" <<EOF
 [Unit]
-Description=云上老兵 · 家宽版 面板 HTTPS 入口
+Description=启辰科技 · 家宽版 面板 HTTPS 入口
 After=laobing-panel.service
 [Service]
 ExecStart=/usr/bin/python3 $APP_DIR/laobing_tls_proxy.py --listen $PANEL_PORT --target 127.0.0.1:$UI_PORT --cert $CERT --key $KEY
@@ -310,7 +310,7 @@ EOF
 if [ "$ACME_OK" = "1" ]; then
   cat > "$UNIT_DIR/laobing-cert-renew.service" <<EOF
 [Unit]
-Description=云上老兵 · 家宽版 证书续期检查
+Description=启辰科技 · 家宽版 证书续期检查
 After=network-online.target
 [Service]
 Type=oneshot
@@ -318,7 +318,7 @@ ExecStart=$ACME_BIN --cron --home $ACME_HOME --config-home $ACME_HOME
 EOF
   cat > "$UNIT_DIR/laobing-cert-renew.timer" <<EOF
 [Unit]
-Description=云上老兵 · 家宽版 证书续期定时器（每2天检查，IP证书约6天有效期提前续）
+Description=启辰科技 · 家宽版 证书续期定时器（每2天检查，IP证书约6天有效期提前续）
 [Timer]
 OnBootSec=30min
 OnUnitActiveSec=2d

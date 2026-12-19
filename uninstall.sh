@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 云上老兵 · 家宽版 干净卸载
+# 启辰科技 · 家宽版 干净卸载
 #   bash uninstall.sh            交互确认，数据保留可选
 #   LAOBING_PURGE=1 bash uninstall.sh   连数据一起删
 #   LAOBING_DRY_RUN=1 ...        只打印将执行的动作

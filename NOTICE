@@ -1,4 +1,4 @@
-云上老兵 · 家宽版
+启辰科技 · 家宽版
 基于开源上游 OpenMili/aimili-vpngate 二次开发（GPL-3.0，见 LICENSE）。
 上游项目：https://github.com/OpenMili/aimili-vpngate
 新增功能层（laobing_features.py / laobing_singbox.py / laobing_seed.py）

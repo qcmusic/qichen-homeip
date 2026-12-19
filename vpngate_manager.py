@@ -191,7 +191,7 @@ try:
 except OSError:
     _version_text = DEFAULT_APP_VERSION
 APP_VERSION = _version_text if re.fullmatch(r"\d+\.\d+(?:\.\d+)?", _version_text) else DEFAULT_APP_VERSION
-APP_VERSION_LABEL = f"云上老兵 · 家宽版 V{APP_VERSION}"
+APP_VERSION_LABEL = f"启辰科技 · 家宽版 V{APP_VERSION}"
 GITHUB_REPOSITORY = os.environ.get("LAOBING_GITHUB_REPO", "qcmusic/qichen-homeip")
 GITHUB_REPOSITORY_URL = f"https://github.com/{GITHUB_REPOSITORY}"
 GITHUB_MAIN_BRANCH_URL = f"{GITHUB_REPOSITORY_URL}/tree/main"
@@ -2858,7 +2858,7 @@ ROOT_HINT_HTML = r"""<!DOCTYPE html>
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <link rel="icon" href="data:,">
   <meta name="lb-build" content="lbv5">
-  <title>云上老兵 · 家宽版</title>
+  <title>启辰科技 · 家宽版</title>
   <style>
     body{font-family:system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;
       background:linear-gradient(180deg,#dbeafe,#eff6ff);color:#1e3a5f;margin:0;
@@ -2869,7 +2869,7 @@ ROOT_HINT_HTML = r"""<!DOCTYPE html>
   </style>
 </head>
 <body><main>
-  <h1>云上老兵 · 家宽版</h1>
+  <h1>启辰科技 · 家宽版</h1>
   <p>服务运行正常。面板不在根路径，请使用<strong>安装完成时终端打印的完整面板地址</strong>（带随机路径的那一条）打开。</p>
   <p>地址丢了？登录服务器查看安装摘要记录，或重跑安装命令查看。</p>
 </main></body>
@@ -2883,7 +2883,7 @@ LOGIN_HTML = r"""<!DOCTYPE html>
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <link rel="icon" href="data:,">
   <meta name="lb-build" content="lbv5">
-  <title>云上老兵 · 家宽版 - 安全登录</title>
+  <title>启辰科技 · 家宽版 - 安全登录</title>
   <style>
     :root {
       --bg-dark: #090d16;
@@ -3073,7 +3073,7 @@ LOGIN_HTML = r"""<!DOCTYPE html>
   </style>
 
   <style>
-    /* 云上老兵明亮主题：蓝天底 + 红蓝大色块（封面品牌感）
+    /* 启辰科技明亮主题：蓝天底 + 红蓝大色块（封面品牌感）
        状态色语义：绿=已连接/住宅正常/可用，黄=替补/预备队/警告/回退，
        红=断线/kill-switch 触发/机房 IP 警示 */
     :root{--bg-dark:#eaf4ff;--bg-surface:#ffffff;--border-color:#c9def5;
@@ -3142,7 +3142,7 @@ LOGIN_HTML = r"""<!DOCTYPE html>
           <path stroke-linecap="round" stroke-linejoin="round" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
         </svg>
       </div>
-      <h2 class="login-title">云上老兵 · 家宽版</h2>
+      <h2 class="login-title">启辰科技 · 家宽版</h2>
       <p class="login-subtitle">请输入您的管理账号和安全密码以继续</p>
       
       <form id="lbv4-login-form" name="lbv4-login-form" autocomplete="off" onsubmit="handleLogin(event)">
@@ -3276,7 +3276,7 @@ INDEX_HTML = r"""<!doctype html>
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <link rel="icon" href="data:,">
   <meta name="lb-build" content="lbv5">
-  <title>云上老兵 · 家宽版</title>
+  <title>启辰科技 · 家宽版</title>
   <style>
     :root {
       --bg-dark: #0b0f19;
@@ -4056,7 +4056,7 @@ INDEX_HTML = r"""<!doctype html>
   </style>
 
   <style>
-    /* 云上老兵明亮主题：蓝天底 + 红蓝大色块（封面品牌感）
+    /* 启辰科技明亮主题：蓝天底 + 红蓝大色块（封面品牌感）
        状态色语义：绿=已连接/住宅正常/可用，黄=替补/预备队/警告/回退，
        红=断线/kill-switch 触发/机房 IP 警示 */
     :root{--bg-dark:#eaf4ff;--bg-surface:#ffffff;--border-color:#c9def5;
@@ -4299,7 +4299,7 @@ INDEX_HTML = r"""<!doctype html>
 <body>
 <header>
   <div class="topbar">
-    <div class="brand"><svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" style="width:24px; height:24px; color:#818cf8;" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5"><path stroke-linecap="round" stroke-linejoin="round" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z" /></svg><h1>云上老兵 · 家宽版</h1><span>节点面板</span></div>
+    <div class="brand"><svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" style="width:24px; height:24px; color:#818cf8;" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5"><path stroke-linecap="round" stroke-linejoin="round" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z" /></svg><h1>启辰科技 · 家宽版</h1><span>节点面板</span></div>
     <div class="dropdown" id="admin_menu">
       <button id="admin_btn" type="button" aria-expanded="false" aria-controls="admin_dropdown">管理 <span aria-hidden="true">⌄</span></button>
       <div id="admin_dropdown" class="dropdown-content" hidden>
@@ -4566,7 +4566,7 @@ INDEX_HTML = r"""<!doctype html>
   <div id="about_modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="about_title" aria-hidden="true">
     <div class="modal-content" tabindex="-1">
       <div class="dialog-head"><h3 id="about_title">版本与帮助</h3><button type="button" onclick="hideModal('about_modal')">关闭</button></div>
-      <div class="version-current"><strong id="current_version_label">云上老兵 · 家宽版</strong><div id="deployment_mode_label" class="version-current-meta"></div></div>
+      <div class="version-current"><strong id="current_version_label">启辰科技 · 家宽版</strong><div id="deployment_mode_label" class="version-current-meta"></div></div>
       <button id="check_update_btn" type="button" onclick="checkForUpdate(event)">检测更新</button>
       <button id="apply_update_btn" type="button" onclick="applyUpdate(event)" hidden>一键更新</button>
       <div id="update_check_status" class="update-check-status" role="status" hidden></div>
@@ -4687,7 +4687,7 @@ INDEX_HTML = r"""<!doctype html>
   </div>
 
   <section class="node-panel" id="laobing_panel" style="margin-top:16px">
-    <div class="node-head"><h2>云上老兵 · 家宽版</h2><button class="quiet" type="button" onclick="lbLoad()">刷新</button></div>
+    <div class="node-head"><h2>启辰科技 · 家宽版</h2><button class="quiet" type="button" onclick="lbLoad()">刷新</button></div>
     <div id="lb_warn" style="display:none;background:#c62828;color:#fff;padding:10px;border-radius:8px;margin:8px 0"></div>
     <div id="lb_cards" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px;padding:8px 0"></div>
     <div id="lb_block_protos"><h3>五协议节点 · 逐协议出口切换</h3><div id="lb_protos"></div></div>
@@ -5479,7 +5479,7 @@ function renderScan() {
 }
 
 function render() {
-  const versionLabel = state.app_version_label || "云上老兵 · 家宽版";
+  const versionLabel = state.app_version_label || "启辰科技 · 家宽版";
   setText($("current_version_label"), versionLabel);
   setText($("deployment_mode_label"), `${state.deployment_mode_label || "Python 源码"}部署 · 更新通道 main`);
   renderConnection(nodes.find(n => n.active));

@@ -1,4 +1,4 @@
-"""云上老兵 · 家宽版 v0.1 原型：sing-box 五协议配置生成器（独立实现）。
+"""启辰科技 · 家宽版 v0.1 原型：sing-box 五协议配置生成器（独立实现）。
 
 出站分工（用户定的卖点）：
 - Hysteria2 默认直连（极速节点，机房 IP）
@@ -86,7 +86,7 @@ def default_settings(host="YOUR_SERVER_IP"):
 
 def node_name(key, settings):
     label = dict((k, n) for k, n, _, _ in PROTOCOLS)[key]
-    return f"云上老兵-{label}-{EXIT_LABEL[settings['exits'][key]]}"
+    return f"启辰科技-{label}-{EXIT_LABEL[settings['exits'][key]]}"
 
 
 def build_config(s, listen="0.0.0.0"):
@@ -276,7 +276,7 @@ def clash_yaml(s):
             lines.append("    skip-cert-verify: true")
     names = [node_name(k, s) for k, _, _, _ in PROTOCOLS
              if k != "socks" and s["enabled"][k]]
-    lines += ["proxy-groups:", "  - name: 云上老兵", "    type: select",
+    lines += ["proxy-groups:", "  - name: 启辰科技", "    type: select",
               "    proxies:"] + [f"      - {n}" for n in names]
-    lines += ["rules:", "  - MATCH,云上老兵"]
+    lines += ["rules:", "  - MATCH,启辰科技"]
     return "\n".join(lines) + "\n"

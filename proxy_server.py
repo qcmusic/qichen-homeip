@@ -78,7 +78,7 @@ def get_proxy_credentials() -> tuple[str | None, str | None]:
     user = os.environ.get("LOCAL_PROXY_USER") or os.environ.get("LOCAL_PROXY_USERNAME")
     password = os.environ.get("LOCAL_PROXY_PASS") or os.environ.get("LOCAL_PROXY_PASSWORD")
     if user is None and password is None:
-        # 云上老兵家宽版：回退读面板设置里的随机 SOCKS5 凭据，
+        # 启辰科技家宽版：回退读面板设置里的随机 SOCKS5 凭据，
         # 否则 sing-box 带认证出站会被拒（unsupported auth method）。
         try:
             import json
@@ -383,7 +383,7 @@ def socks5_client(client: socket.socket, first_byte: bytes) -> None:
             client.sendall(b"\x05\x07\x00\x01\x00\x00\x00\x00\x00\x00")
             return
         if command == 3:
-            # UDP ASSOCIATE（云上老兵家宽版补齐：上游只有 TCP，
+            # UDP ASSOCIATE（启辰科技家宽版补齐：上游只有 TCP，
             # sing-box 的 DNS/UDP 出站需要它串家宽）
             if address_type == 1:
                 recv_exact(client, 4)
