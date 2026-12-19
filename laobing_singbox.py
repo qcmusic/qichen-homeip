@@ -22,6 +22,8 @@ PROTOCOLS = [
     # SOCKS5 入站保留生成（手动可用），但不进订阅链接/短链/Clash
     ("socks", "SOCKS5", "home", 21006),
 ]
+# 仅用于客户端订阅的显示顺序；不影响服务端端口、路由或面板配置顺序。
+SUBSCRIPTION_PROTOCOL_ORDER = ("hy2", "vless", "vmess", "tuic", "anytls")
 EXIT_LABEL = {"direct": "直连极速", "home": "家宽"}
 
 
@@ -86,7 +88,7 @@ def default_settings(host="YOUR_SERVER_IP"):
 
 def node_name(key, settings):
     label = dict((k, n) for k, n, _, _ in PROTOCOLS)[key]
-    return f"启辰科技-{label}-{EXIT_LABEL[settings['exits'][key]]}"
+    return f"{label}-{EXIT_LABEL[settings['exits'][key]]}"
 
 
 def build_config(s, listen="0.0.0.0"):
@@ -229,14 +231,24 @@ def socks_link(s):
 
 
 def subscription_base64(s):
+    links = share_links(s)
     return base64.b64encode(
-        "\n".join(share_links(s).values()).encode()).decode()
+        "\n".join(links[key] for key in SUBSCRIPTION_PROTOCOL_ORDER
+                  if key in links).encode()).decode()
 
 
 def clash_yaml(s):
     host, u, pw = s["host"], s["uuid"], s["password"]
     tls_host, tls_sni, tls_insecure = _tls_params(s)
     lines = ["proxies:"]
+    if s["enabled"]["hy2"]:
+        lines += [f"  - name: {node_name('hy2', s)}", "    type: hysteria2",
+                  f"    server: {tls_host}", f"    port: {s['ports']['hy2']}",
+                  f"    password: {pw}", f"    sni: {tls_sni}"]
+        if tls_insecure and s.get("tls_pin_sha256"):
+            lines.append(f"    fingerprint: {s['tls_pin_sha256']}")
+        elif tls_insecure:
+            lines.append("    skip-cert-verify: true")
     if s["enabled"]["vless"]:
         lines += [f"  - name: {node_name('vless', s)}", "    type: vless",
                   f"    server: {host}", f"    port: {s['ports']['vless']}",
@@ -252,14 +264,6 @@ def clash_yaml(s):
                   f"    server: {host}", f"    port: {s['ports']['vmess']}",
                   f"    uuid: {u}", "    alterId: 0", "    cipher: auto",
                   "    network: ws", "    ws-opts:", "      path: /vmess"]
-    if s["enabled"]["hy2"]:
-        lines += [f"  - name: {node_name('hy2', s)}", "    type: hysteria2",
-                  f"    server: {tls_host}", f"    port: {s['ports']['hy2']}",
-                  f"    password: {pw}", f"    sni: {tls_sni}"]
-        if tls_insecure and s.get("tls_pin_sha256"):
-            lines.append(f"    fingerprint: {s['tls_pin_sha256']}")
-        elif tls_insecure:
-            lines.append("    skip-cert-verify: true")
     if s["enabled"]["tuic"]:
         lines += [f"  - name: {node_name('tuic', s)}", "    type: tuic",
                   f"    server: {tls_host}", f"    port: {s['ports']['tuic']}",
@@ -274,8 +278,8 @@ def clash_yaml(s):
                   f"    password: {pw}", f"    sni: {tls_sni}"]
         if tls_insecure:
             lines.append("    skip-cert-verify: true")
-    names = [node_name(k, s) for k, _, _, _ in PROTOCOLS
-             if k != "socks" and s["enabled"][k]]
+    names = [node_name(k, s) for k in SUBSCRIPTION_PROTOCOL_ORDER
+             if s["enabled"][k]]
     lines += ["proxy-groups:", "  - name: 启辰科技", "    type: select",
               "    proxies:"] + [f"      - {n}" for n in names]
     lines += ["rules:", "  - MATCH,启辰科技"]
