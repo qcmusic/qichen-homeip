@@ -64,7 +64,7 @@ def main():
         summary.update(username=cfg.get("username", ""),
                        secret_path=cfg.get("secret_path", ""))
     else:
-        username = "laobing" + secrets.token_hex(2)
+        username = "qichen" + secrets.token_hex(2)
         password = secrets.token_urlsafe(15)
         cfg = {
             "username": username,
